@@ -2553,3 +2553,43 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
 - Learning:
   - 親がすべて修正版を範囲に含むなら、`npm update <pkg>` で lockfile だけを直せる。`npm ls <pkg> --all` で全部の親が 1 つの版に dedupe されたかを確かめる。
   - rules.md の「ブランチを切り替えたら `out/` の古いビルドを消す」を守らずに流し、1 回目が落ちた。規則に今回の例を足した。
+
+## 2026-12-11 — #150 不安定なネットワークで、1 回の接続失敗で Auto: OFF になる
+
+**Issue**: #150
+**PR**: #151（ブランチ `fix/150-confirm-unreachable-verdict`、base `5f96873`）
+**コミット**: `71cc737`（修正）。この記録は同じ PR の docs(memory) コミット
+**分担**: 調査、実装、テスト、PR は Claude Code。採点は独立した検証役（rubric-verifier）。
+
+- 症状: 自宅と職場を行き来する利用者から「Auto にしても、プロキシの反応が悪いと Auto: OFF になる。ネットワークが不安定だと特に困る」という報告。
+- 根本原因: 自動の接続テスト 1 回の結果だけで Auto: OFF を決めていた。v3.2.17（#108）の raw socket の CONNECT テストから、接続拒否（`ECONNREFUSED`）と経路なし（`EHOSTUNREACH` / `ENETUNREACH`）は `endpointUnreachable`（判定 `unreachable`）に分類される。Wi-Fi の切り替え、スリープ復帰、VPN の再接続、プロキシの再起動は、これらのエラーを数秒出す。1 回の `unreachable` で Auto: OFF になり、Git / npm / VS Code / ターミナルからプロキシを外し、次の定期テスト（フォーカス中 60 秒、非フォーカス 240 秒）まで戻らなかった。
+- 修正: 自動テストの定義を `src/utils/AutoProxyConnectionTest.ts`（`testProxyConnectionAuto`）の 1 か所にした。判定が `unreachable` の間だけ、約 2・4・8 秒（±25% の jitter）後に最大 3 回テストし直す。`unreachable` でない最初の結果を返し、全部 `unreachable` なら最後の結果を返す。
+  - 使う側: `ProxyConnectionTester.testProxyAuto`（監視、スケジューラ、システムプロキシなしの fallback の確認）と、トグルの fallback の確認（`ToggleProxyCommand.testFallbackProxy`、進捗通知付き）。
+  - 変えていないもの: 手動テスト（`otak: Test Proxy`、1 回のまま）、判定の規則（`proxyEndpointVerdict`）、`TestResult` の形、設定。
+  - `ProxyUtils` の `getDefaultAutoTimeout` の再エクスポートは、使う側が 0 になったので消した。
+- 世代フェンス: テストが最長約 32 秒に延びても、返すのは最後の試行の結果。監視はテストの後に世代を記録し、`handleProxyTestComplete` は mode・endpoint・CAS を確かめる。延びた分で古い結果が勝つ経路は無い（#97、#108 のフェンスのまま）。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| fail-before | 新しい実 socket のテスト 4 件が、修正前の tester と toggle で落ちる（試行回数 `1 !== 4` / `1 !== 2`）。修正後は通る |
+| mutation（再試行のループ） | 8 個中 7 個を検出。残った 1 個は冗長な `Math.max(0, …)`（jitter の clamp で到達しない）で、コードから消した |
+| `npm run test:mvp` | exit 0（unit 1627 + 90 passing / 5 pending、isolation、smoke 4）。main の基準は 1614 + 90 |
+| host lane（VS Code 1.106.3） | 683 passing / 7 failing。失敗は既知の 7 件と同じ題名（基準は 682 / 7） |
+| `lint:unicode:dist` | 0 件 |
+| 独立した検証役（rubric-verifier、9 項目） | 全部合格、指摘 0 件。新しいテストと変えたテスト、`npm run lint`、`tsc --noEmit` を自分で流し、fail-before と基準のログも読んだ |
+| Codex レビュー（`71cc737`） | `has_any_findings: false` |
+| CI（run 48691464693） | lint、unit、smoke、package、VSIX の走査は成功。`npm audit --audit-level=critical` だけが失敗（下記） |
+| テストのプロセス | 終わった後、mocha / vscode-test の残りなし |
+
+- CI の audit の失敗は #150 と関係ない。`cross-spawn` 7.0.6 に critical 1 件（GHSA-ghv9-86vm-4v8m、2026-12-01 公開）と high 2 件（GHSA-m6qr-m48x-3xhh、GHSA-w3gc-668g-rf8f）がある。
+  - この PR は `package.json` / `package-lock.json` を変えていない。main の最後の CI（2026-11-14）は公開の前なので、main の lockfile も今は同じく落ちる。
+  - `cross-spawn` は dev 依存だけ（cross-env、eslint、c8 → foreground-child、dotenvx → execa）。拡張に runtime の依存は無い。脆弱性は Windows だけで、CI は Linux。
+  - 修正版 7.1.1 / 7.1.2 は 2026-11-28〜29 公開（3 日の待機は過ぎている）。直すかどうかは、CLAUDE.md の手順（到達性、供給網の確認）で別の作業として決める。
+- 残るリスク:
+  - 本当に落ちたプロキシの検出が遅れる。拒否なら約 14 秒、毎回 3 秒のタイムアウトなら最長約 32 秒。その間は監視のチェックが止まる。
+  - プロキシが落ちている間は、定期テストごとに 4 回試す（1 回あたり CONNECT の socket 3 本）。
+  - 待ち（合計 10.5〜17.5 秒）より長い瞬断は、今までどおり Auto: OFF になる。
+- 範囲外（別の作業）: システムプロキシが検出されず、手動の fallback にも届かないとき、Auto: OFF はバックグラウンドで再テストされない。`resetConnectionStateWhenNoProxy` がテストなしでスケジューラを止め、`resolveManualFallback` はプロキシの変更、起動、トグルのときだけ走る。README の「retested automatically in the background」と食い違う。
+- Learning: rules.md に 2 件追記した（「接続テストの判定」の節を新設: 状態を変える判定を 1 回の `unreachable` で決めない。「npm」の節: CI の audit は lockfile を変えなくても新しい advisory で落ちる）。host lane の「合計の行が無い run は、もう 1 回流す」に、VS Code のダウンロード直後の 1 回目の例を足した。
