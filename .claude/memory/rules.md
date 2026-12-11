@@ -441,7 +441,7 @@
   タグは annotated で `Release vX.Y.Z`。PR を main に merge してから main HEAD に打つ。
 
 - **`vsce publish` / `ovsx publish` の成功ログは「アップロード成功」であって「公開反映」ではない。**
-  実測で Open VSX 約 3〜6 分 / Marketplace 約 5〜9 分の遅延がある（v3.2.14 は約 7 分。v3.2.20 は workflow の完了から Open VSX 4〜6 分、Marketplace 6〜8.5 分）。
+  実測で Open VSX 約 3〜6 分 / Marketplace 約 5〜9 分の遅延がある（v3.2.14 は約 7 分。v3.2.20 は workflow の完了から Open VSX 4〜6 分、Marketplace 6〜8.5 分。v3.2.22 は Open VSX 約 2 分、Marketplace 約 6 分）。
   レジストリ API でバージョンが切り替わるまで「公開済み」と報告しない。
   Marketplace の判定は `https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery`（POST、
   `filterType: 7` に `<publisher>.<name>`）の `versions[0].version` で行う。版別アセット
@@ -615,6 +615,7 @@
 
 ## ツール操作
 
+- **末尾に追記するだけの `journal.md` が rebase で衝突したら、手で直さず作り直す。** 2 つのブランチが同じ末尾に追記すると、Git は 2 つの記録を行単位で混ぜた衝突にする。base の行数で自分のコミットの版の先頭が base と同じことを `cmp` で確かめ、「新しい main の journal.md + 自分のコミットが足した行（`tail -n +<base の行数 + 1>`）」で置き換える — verified by: #151 の rebase で、作り直した後の `git diff main --stat` が journal.md の +40 行（#150 の記録だけ）になった（v3.2.22）。
 - **Bash ツールのヒアドキュメントはバックスラッシュを食う。**
   `<<'PY'` の中の `\n` / `\\` が壊れ、パッチスクリプトが無言で不一致になる。
   バックスラッシュを含むスクリプトは Write ツールでファイルに書いてから実行する。

@@ -2634,3 +2634,45 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
 - Learning:
   - Auto: OFF から出る判定は `proxyEndpointVerdict === 'alive'`。`isProxyEndpointReachable` は `unknown` を届くと数えるので、OFF からの復帰に使うと DNS 失敗で Auto に戻る（rules.md に追記）。
   - テストの helper の default parameter は、`undefined` を渡すと既定値に戻る。`offWithoutSystemProxy(undefined)` は「fallback なし」にならず、修正の後にそのテストが落ちた（原因はテストの組み立て）。「値なし」は overrides のオブジェクト（`{ manualProxyUrl: undefined }`）で表す（rules.md に追記）。
+
+## 2026-12-11 — v3.2.22 リリース（#150、#152 の Auto の修正を公開）
+
+**Issue**: #150、#152、#153
+**PR**: #155（cross-spawn、merge `2d9fa49`）、#151（#150、merge `2337444`）、#154（#152、merge `4336cfb`）、#156（版上げ、merge `cadda06`）
+**タグ**: `v3.2.22`（annotated、`Release v3.2.22`、`cadda06` に打った）
+
+不安定なネットワークで Auto: OFF になる問題の 2 つの修正を公開した。リリースコミットは `CHANGELOG.md` / `package.json` / `package-lock.json` の 3 ファイルだけ。
+
+### マージの手順
+
+- #155 を先に入れた（CI の audit がほかの PR を止めていたため）。
+- #151 を新しい main に rebase した。journal.md が衝突した（rules.md は自動でマージされた）。Git が 2 つの追記を行単位で混ぜたので、手で直さず「main の journal.md + #150 のコミットが足した 40 行」で作り直した。
+- #154 は `git rebase --onto <新しい #151> 5787be1` で載せ直した（衝突なし）。前後で違うのは main 側の lockfile と記録だけで、コードは同じことを `git diff --stat` で確かめた。
+- #151 をマージした後、#154 の base を main に変えた。main と #151 のブランチの tree が同じ（`7e9b7ae`）ことを確かめ、#151 に向けて通った CI をそのまま使ってマージした。
+- push は `--force-with-lease=<branch>:<元の SHA>` で、リモートが前のコミットのときだけ上書きした。
+
+### リリース前チェックの結果（CLAUDE.md の MUST）
+
+| 観点 | 結果 | 対応 |
+| --- | --- | --- |
+| tracked files の個人情報らしき文字列 | v3.2.21..HEAD の追加行（`package-lock.json` を除く）の一致は、journal の既存の author ID の記述だけ | — |
+| コミット履歴の author / committer | 既存の ID と GitHub の merge コミットだけ | 書き換えない（2026-10-03 の決定） |
+| 公開設定・タグ・リリース | PUBLIC。タグと GitHub Release の最新は v3.2.21 | v3.2.22 も VSIX 付きで作った |
+| LICENSE | MIT あり | — |
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| ローカル（版上げのブランチ） | `test:mvp` exit 0（unit 1640 passing / 6 pending、smoke 90 + 4、isolation）、`lint:unicode:dist` 0 件（358 files） |
+| CI | #156（run 48774693219）pass。#151（run 48772797933）、#154（run 48772805303）、#155（run 48705755310）も pass |
+| publish workflow（run 48775227504） | 4 job とも success（11:42:40Z に完了） |
+| Open VSX API | 11:44:18Z に 3.2.22 |
+| VS Marketplace API | 11:48:22Z に 3.2.22 |
+| 配信される README | 両方とも、vsce の LICENSE のリンクの書き換え以外はリポジトリと同じ（README を変えたリリースなので確かめた） |
+| GitHub Release | v3.2.22（Latest）、`otak-proxy-3.2.22.vsix`（publish の artifact そのもの、sha256 `6b9a216b3271050d4d5e3e09a7665bca992da7e8a02ab8d6895b0c8727d5cb25`、中の package.json は 3.2.22） |
+
+- pending が 1 件増えたのは環境のせい: `http://127.0.0.1:80 does not connect to a listener on 8080` は `EADDRINUSE` で自分を skip する。手元で別のプロセスが 8080 で待ち受けていた。CI（Linux）では走る。
+- unit の件数のずれ（main 1614 → 1613、#152 の上 1642 → 1641）: 少ないほうの数は、どれも `out/` を消してから流したもの。多いほうは消さずに流したもので、古いテストのファイルを数えていた可能性が高い（確かめていない）。
+- 公開の遅延: workflow の完了から Open VSX 約 2 分、Marketplace 約 6 分（30 秒ごとに確認）。
+- 残るリスク: 実際のネットワーク（Wi-Fi の切り替え、VPN、スリープ復帰）では試していない。約 10〜17 秒より長い断線は、今までどおり Auto: OFF になる。
