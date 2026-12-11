@@ -13,6 +13,33 @@ type ConnectionTesterStub = {
     [key: string]: unknown;
 };
 
+/**
+ * What one test of the manual fallback can show, as the TestResult fields the
+ * verdict reads (#97): the proxy answered, refused the connection, or the test
+ * proves neither.
+ */
+const failedFallbackTest = (proxyUrl: string, overrides: Record<string, unknown>) => ({
+    success: false,
+    proxyUrl,
+    testUrls: ['https://example.com'],
+    errors: [{ url: 'https://example.com', message: 'failed' }],
+    timestamp: 0,
+    ...overrides
+});
+type FallbackTestCase = Array<[string, Record<string, unknown>]>;
+const ANSWERED: FallbackTestCase = [
+    ['a successful canary', { success: true, errors: [] }],
+    ['a 407 from the fallback', { failureKind: 'authRequired', proxyEndpointOk: true }],
+    ['a TCP connection to the fallback whose canary timed out', { failureKind: 'timeout', proxyConnected: true }]
+];
+const REFUSED: FallbackTestCase = [
+    ['a refused connection (unreachable)', { failureKind: 'endpointUnreachable', proxyEndpointOk: false }]
+];
+const PROVES_NOTHING: FallbackTestCase = [
+    ['a DNS failure (proves neither, #97)', { failureKind: 'dns' }],
+    ['a timeout before any connection (proves neither, #97)', { failureKind: 'timeout' }]
+];
+
 suite('SystemProxyUpdateService Tests', () => {
     let sandbox: sinon.SinonSandbox;
     let state: ProxyState;
@@ -670,14 +697,7 @@ suite('SystemProxyUpdateService Tests', () => {
 
     suite('the manual fallback retest while Auto is OFF without a system proxy (#152)', () => {
         const manual = 'http://manual.example:3128';
-        const failed = (overrides: Record<string, unknown>) => ({
-            success: false,
-            proxyUrl: manual,
-            testUrls: ['https://example.com'],
-            errors: [{ url: 'https://example.com', message: 'failed' }],
-            timestamp: 0,
-            ...overrides
-        });
+        const failed = (overrides: Record<string, unknown>) => failedFallbackTest(manual, overrides);
         const offWithoutSystemProxy = (): ProxyState => ({
             mode: ProxyMode.Auto,
             autoModeOff: true,
@@ -691,12 +711,7 @@ suite('SystemProxyUpdateService Tests', () => {
             configValues.enableFallback = true;
         });
 
-        const proofs: Array<[string, Record<string, unknown>]> = [
-            ['a successful canary', { success: true, errors: [] }],
-            ['a 407 from the fallback', { failureKind: 'authRequired', proxyEndpointOk: true }],
-            ['a TCP connection to the fallback whose canary timed out', { failureKind: 'timeout', proxyConnected: true }]
-        ];
-        for (const [name, result] of proofs) {
+        for (const [name, result] of ANSWERED) {
             test(`${name} is proof: Auto leaves OFF on the fallback, applies it, and says so`, async () => {
                 connectionTester!.testProxyAuto.resolves(failed(result));
 
@@ -714,12 +729,7 @@ suite('SystemProxyUpdateService Tests', () => {
             });
         }
 
-        const noProof: Array<[string, Record<string, unknown>]> = [
-            ['a refused connection (unreachable)', { failureKind: 'endpointUnreachable', proxyEndpointOk: false }],
-            ['a DNS failure (proves neither, #97)', { failureKind: 'dns' }],
-            ['a timeout before any connection (proves neither, #97)', { failureKind: 'timeout' }]
-        ];
-        for (const [name, result] of noProof) {
+        for (const [name, result] of [...REFUSED, ...PROVES_NOTHING]) {
             test(`${name} keeps Auto: OFF and writes nothing`, async () => {
                 connectionTester!.testProxyAuto.resolves(failed(result));
 
@@ -774,6 +784,148 @@ suite('SystemProxyUpdateService Tests', () => {
             sinon.assert.notCalled(saveStateStub);
             sinon.assert.notCalled(applyProxyStub);
             sinon.assert.notCalled(notifyStub);
+        });
+    });
+
+    suite('Auto: OFF is left on the manual fallback only by a fallback that answers (#158)', () => {
+        const manual = 'http://manual.example:3128';
+        const removedProxy = 'http://removed.example:8080';
+        const failed = (overrides: Record<string, unknown>) => failedFallbackTest(manual, overrides);
+
+        // What Auto: OFF leaves behind when the system proxy did not answer.
+        const autoOff = (): ProxyState => ({
+            mode: ProxyMode.Auto,
+            autoProxyUrl: removedProxy,
+            autoModeOff: true,
+            proxyReachable: false,
+            usingFallbackProxy: false,
+            manualProxyUrl: manual,
+            gitConfigured: false,
+            vscodeConfigured: false,
+            npmConfigured: false
+        });
+        // A system proxy in use that nothing has judged unreachable.
+        const autoOn = (): ProxyState => ({
+            mode: ProxyMode.Auto,
+            autoProxyUrl: removedProxy,
+            autoModeOff: false,
+            usingFallbackProxy: false,
+            lastDetectionSource: 'windows',
+            manualProxyUrl: manual
+        });
+
+        // The three events that look for the manual fallback once no system proxy
+        // is found: startup, startup with a PAC/WPAD, and the monitor's report.
+        const paths: Array<[string, () => Promise<void>]> = [
+            ['startup without a system proxy', async () => {
+                detectStub.resolves({ proxyUrl: null, source: null, kind: 'direct', capability: 'supported' });
+                await service.checkAndUpdateSystemProxy();
+            }],
+            ['startup with an unsupported PAC', async () => {
+                detectStub.resolves({ proxyUrl: null, source: 'windows', kind: 'pac', capability: 'unsupported' });
+                await service.checkAndUpdateSystemProxy();
+            }],
+            ['a monitor report that the system proxy is gone', async () => {
+                const lost: ProxyDetectionResult = { proxyUrl: null, source: null, timestamp: Date.now(), success: true };
+                await handleProxyChanged(context, lost, draft => service.resolveManualFallback(draft));
+            }]
+        ];
+
+        const assertStillOff = (): void => {
+            assert.strictEqual(state.autoModeOff, true, 'Auto: OFF is not left');
+            assert.strictEqual(state.usingFallbackProxy, false);
+            assert.strictEqual(state.fallbackProxyUrl, undefined);
+            assert.notStrictEqual(state.autoProxyUrl, manual);
+            assert.deepStrictEqual(
+                applyProxyStub.getCalls().filter(call => call.args[1] === true).map(call => call.args[0]),
+                [],
+                'nothing is enabled under Auto: OFF'
+            );
+            sinon.assert.neverCalledWith(notifyStub, 'fallback.usingManualProxy');
+        };
+        const assertFallbackEngaged = (): void => {
+            assert.strictEqual(state.autoModeOff, false);
+            assert.strictEqual(state.usingFallbackProxy, true);
+            assert.strictEqual(state.fallbackProxyUrl, manual);
+            assert.strictEqual(state.autoProxyUrl, manual);
+            sinon.assert.calledWith(applyProxyStub, manual, true);
+        };
+
+        setup(() => {
+            configValues.enableFallback = true;
+        });
+
+        for (const [pathName, run] of paths) {
+            suite(pathName, () => {
+                for (const [name, result] of ANSWERED) {
+                    test(`from Auto: OFF, ${name} is proof: the fallback takes over`, async () => {
+                        state = autoOff();
+                        connectionTester!.testProxyAuto.resolves(failed(result));
+
+                        await run();
+
+                        sinon.assert.calledOnceWithExactly(connectionTester!.testProxyAuto, manual);
+                        assertFallbackEngaged();
+                    });
+                }
+
+                for (const [name, result] of [...REFUSED, ...PROVES_NOTHING]) {
+                    test(`from Auto: OFF, ${name} is no proof: Auto: OFF stays and nothing is enabled`, async () => {
+                        state = autoOff();
+                        connectionTester!.testProxyAuto.resolves(failed(result));
+
+                        await run();
+
+                        sinon.assert.calledOnceWithExactly(connectionTester!.testProxyAuto, manual);
+                        assertStillOff();
+                    });
+                }
+
+                // Not Auto: OFF: the fallback is not judged yet, so only a refusal
+                // keeps it from taking over (#67). The boundary of #158.
+                for (const [name, result] of PROVES_NOTHING) {
+                    test(`outside Auto: OFF, ${name} still lets the fallback take over (#67)`, async () => {
+                        state = autoOn();
+                        connectionTester!.testProxyAuto.resolves(failed(result));
+
+                        await run();
+
+                        assertFallbackEngaged();
+                    });
+                }
+            });
+        }
+
+        test('resolveManualFallback answers Auto: OFF, and leaves the draft in it, for a fallback that is not proven', async () => {
+            const draft = autoOff();
+            connectionTester!.testProxyAuto.resolves(failed({ failureKind: 'dns' }));
+
+            assert.strictEqual(await service.resolveManualFallback(draft), 'autoOff');
+
+            assert.strictEqual(draft.autoModeOff, true);
+            assert.strictEqual(draft.autoProxyUrl, undefined);
+            assert.strictEqual(draft.usingFallbackProxy, false);
+            assert.strictEqual(draft.fallbackProxyUrl, undefined);
+        });
+
+        test('resolveManualFallback engages a fallback that answers from Auto: OFF, and one not refused outside it', async () => {
+            const fromOff = autoOff();
+            connectionTester!.testProxyAuto.resolves(failed({ failureKind: 'authRequired', proxyEndpointOk: true }));
+            assert.strictEqual(await service.resolveManualFallback(fromOff), 'engaged');
+            assert.strictEqual(fromOff.autoModeOff, false);
+            assert.strictEqual(fromOff.autoProxyUrl, manual);
+
+            const fromOn = autoOn();
+            connectionTester!.testProxyAuto.resolves(failed({ failureKind: 'dns' }));
+            assert.strictEqual(await service.resolveManualFallback(fromOn), 'engaged');
+            assert.strictEqual(fromOn.autoModeOff, false);
+            assert.strictEqual(fromOn.autoProxyUrl, manual);
+
+            // A state that never held Auto: OFF has no `autoModeOff` at all: it is not OFF (#67).
+            const neverOff: ProxyState = { mode: ProxyMode.Auto, manualProxyUrl: manual };
+            assert.strictEqual(await service.resolveManualFallback(neverOff), 'engaged');
+            assert.strictEqual(neverOff.autoModeOff, false);
+            assert.strictEqual(neverOff.autoProxyUrl, manual);
         });
     });
 

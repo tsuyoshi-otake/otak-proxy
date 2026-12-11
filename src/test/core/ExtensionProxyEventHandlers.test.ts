@@ -353,7 +353,7 @@ suite('ExtensionProxyEventHandlers Tests', () => {
                 draft.usingFallbackProxy = true;
                 draft.fallbackProxyUrl = draft.manualProxyUrl;
                 draft.lastDetectionSource = 'fallback';
-            } else if (outcome === 'unreachable') {
+            } else if (outcome === 'autoOff') {
                 draft.autoProxyUrl = undefined;
                 draft.autoModeOff = true;
                 draft.usingFallbackProxy = false;
@@ -396,10 +396,10 @@ suite('ExtensionProxyEventHandlers Tests', () => {
             assert.ok(String(params.url).includes('fallback.example.com:3128'));
         });
 
-        test('an unreachable manual fallback turns Auto OFF and removes the lost proxy', async () => {
+        test('a manual fallback that does not take over turns Auto OFF and removes the lost proxy', async () => {
             const showSuccess = context.userNotifier.showSuccess as sinon.SinonStub;
 
-            await handleProxyChanged(context, lossResult(), resolverFor('unreachable'));
+            await handleProxyChanged(context, lossResult(), resolverFor('autoOff'));
 
             sinon.assert.calledOnceWithExactly(applyProxySettingsStub, '', false, undefined);
             assert.strictEqual(state.autoProxyUrl, undefined);

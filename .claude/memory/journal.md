@@ -2676,3 +2676,44 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
 - unit の件数のずれ（main 1614 → 1613、#152 の上 1642 → 1641）: 少ないほうの数は、どれも `out/` を消してから流したもの。多いほうは消さずに流したもので、古いテストのファイルを数えていた可能性が高い（確かめていない）。
 - 公開の遅延: workflow の完了から Open VSX 約 2 分、Marketplace 約 6 分（30 秒ごとに確認）。
 - 残るリスク: 実際のネットワーク（Wi-Fi の切り替え、VPN、スリープ復帰）では試していない。約 10〜17 秒より長い断線は、今までどおり Auto: OFF になる。
+
+## 2026-12-11 — #158 Auto: OFF が、応答しない手動 fallback（DNS 失敗、接続前のタイムアウト）で外れる
+
+**Issue**: #158
+**PR**: #159（ブランチ `fix/158-fallback-needs-proof-to-leave-off`、main `286b588` から）
+**コミット**: `93b4a47`（修正）。この記録は同じ PR の docs(memory) コミット
+**分担**: 調査、実装、テスト、PR は Claude Code（途中でモデルを Sonnet 5.5 に切り替えた）。採点は独立した検証役（rubric-verifier）。
+
+- 症状: Auto: OFF（保存されたものを含む）のとき、起動、監視の「システムプロキシが消えた」報告、PAC/WPAD の検出のどれかが手動の fallback（`manualProxyUrl`）を探す。その接続テストが DNS の失敗や接続前のタイムアウトだと、「unreachable ではない」というだけで Auto: OFF が外れ、fallback が Git / npm / VS Code / ターミナルに書かれた。ネットワークを移った後に名前の引けない fallback が使われ、通信が壊れうる。#152 のバックグラウンドの再テストだけは、規則どおり `alive` を要求していた。
+- 根本原因: `SystemProxyUpdateService.isFallbackReachable` が `isProxyEndpointReachable`（成功、または `unreachable` でない）を返し、`unknown`（DNS 失敗、接続前のタイムアウト、TLS 失敗）を届くと数えていた。#152 は再テストだけを `alive` にしたので、同じ Auto: OFF から fallback に入る残り 2 か所（`resolveManualFallback`: 起動と監視の消失（#85）、`applyUnsupportedAutoConfigState`: PAC/WPAD）が緩いまま残った。後者のコメントは「fallback が答えることが証明」と書いていたが、判定は違った。#152 の記録の「範囲外（ユーザーの判断待ち）」に書いた「既存の `resolveManualFallback` は `isProxyEndpointReachable` を使うので、DNS 失敗でも fallback に入る」がこれにあたる。
+- 修正:
+  - `src/core/SystemProxyUpdateService.ts`: `fallbackEngages(state, verdict)`（`alive`、または `unknown` かつ `autoModeOff !== true`）を 1 か所に置き、`resolveManualFallback`、`applyUnsupportedAutoConfigState`、`retestManualFallback` の 3 か所が同じ述語を通る。boolean を返す `isFallbackReachable` を、verdict を返す `testFallback` に置き換えた（tester なしは今までどおり `unreachable` 扱い）。`ManualFallbackOutcome` の `'unreachable'` を `'autoOff'` に改名した（OFF の理由が「拒否」だけではなくなったため。消費側の `handleProxyChange` は `=== 'engaged'` だけを見る）。
+  - `src/test/core/SystemProxyUpdateService.test.ts`: 3 経路 × （OFF からの応答 3 種、拒否、何も証明しない 2 種、OFF 以外からの何も証明しない 2 種）と、`resolveManualFallback` の契約テスト 2 件。判定の表（ANSWERED / REFUSED / PROVES_NOTHING）は #152 のスイートと共有した。
+  - `src/test/core/FallbackRetest.flow.test.ts` → `AutoOffFallback.flow.test.ts`: 起動、PAC、監視の消失は再テストではないので改名した（ハーネスは共有）。3 経路 × 5 件の実 socket のテストを足した（DNS 失敗は OFF のまま、拒否は OFF のまま、TCP 接続は Auto に戻る、OFF 以外の DNS 失敗は fallback を使う、テスト中のトグルが勝つ）。
+  - `src/test/core/ExtensionProxyEventHandlers.test.ts`: outcome の綴りだけ更新。
+  - README と ARCHITECTURE に、全経路が同じ証明を求めることを書いた。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| fail-before | host lane の `MOCHA_GREP='#158'` で 49 件中 10 件が修正前に落ちた（単体 7: 3 経路それぞれで DNS 失敗と接続前のタイムアウトが 1 件ずつ、`resolveManualFallback` の戻り値の契約が 1 件。実 socket 3: 3 経路それぞれの「OFF + DNS 失敗は OFF のまま」）。修正後は 49 件が通る |
+| mutation | `SystemProxyUpdateService.ts` への変異 8 個すべてを、テストが検出した（旧規則に戻す、OFF 以外でも `alive` だけにする（#67 を落とす）、PAC/WPAD・`resolveManualFallback`・再テストの各経路だけ旧規則に戻す、`autoModeOff` 未設定を OFF 扱いにする、tester なしを `unknown` 扱いにする、OFF 以外で拒否された fallback も使う）。1 個ずつ当てて、そのたびにコンパイルし、最後に元のファイルへバイト単位で戻ったことを確認した |
+| `npm run test:mvp` | 2 回目に exit 0（lint 0 件・675 files、unit 1640 passing / 6 pending、isolation 2、smoke 90 + 4）。1 回目は unit lane の `Git HTTP stack routing (#55)` が `spawn UNKNOWN` で落ち、worker が exitCode 134 で終わって exit 2（原因は未特定。環境と見ている）。`out/` を消して最初から回した 2 回目は通った |
+| host lane（全体） | 747 passing / 1 pending / 7 failing。失敗は既知の 7 件と同じ題名 |
+| 独立した検証役（rubric-verifier、9 項目） | 全部合格（述語が 1 つで、意味が意図どおり。変更範囲が決めたファイルだけ。直接の mocha は 170 passing で、落ちるのは既存の PAC 通知テスト 1 件だけ。新しいテストの検査内容。リポジトリのコピーで旧規則に戻すと 10 件落ちる。host lane の `#158` は 49 passing。docs。`tsc --noEmit` と lint） |
+| テストのプロセス | 終わった後、mocha / vscode-test / Code の残りなし |
+
+- 残るリスク:
+  - 実際のネットワーク（Wi-Fi の切り替え、VPN、スリープ復帰）では試していない（127.0.0.1 の socket で再現した）。
+  - 新しいテストは host lane でしか走らない。CI は `from 'vscode'` を import するテストを走らせない（rules.md に追記）。host lane は手元で既知の 7 件が落ちる（CI の環境で同じかは確かめていない）ので、CI に足すなら先にその 7 件を調べる。
+  - host lane の既存の失敗 1 件（「Auto + unsupported PAC + reachable fallback: uses fallback and says PAC is ignored」）は、`fallback.ignoringAutoConfig` の通知を期待している。このキーはロケールの 16 ファイルにあるが、テスト以外の `src/**/*.ts` のどこも出さない。この修正の前後で同じ結果で、触っていない。
+- 範囲外（ユーザーの判断待ち）:
+  - Auto: OFF でない状態では、DNS 失敗の fallback でも fallback を使う（#67）。保存された手動 URL は今のネットワークに紐づかないので、OFF になる前に別のネットワークで起動すると、届かない fallback が使われうる。一度も応答していない fallback に、最初に応答を求めるかは仕様の判断。
+  - 使用中の fallback が DNS 失敗などで答えなくなっても、状態を保つ（#97）。バックグラウンドの健全性チェックは無い。
+  - Off から Auto へのトグル（`ToggleProxyCommand.tryApplyManualFallback`）は `isProxyEndpointReachable` のまま。利用者が明示した操作なので変えなかった。
+  - PAC/WPAD の扱いが起動時（fallback を試す）と途中（試さない）で非対称なまま（#152 の範囲外のまま）。
+- Learning:
+  - 状態から出る条件は、経路ごとに書かず 1 つの述語に置く。#152 は再テストだけを直したので、同じ Auto: OFF から fallback に入る残りの経路が緩いまま残った（rules.md に追記）。
+  - CI は `from 'vscode'` を import するテストを走らせない。`test:mvp` の unit lane の出力に `#158` の行が 0 件で、同じファイルを shim 付きの直接 mocha で回すと走った（rules.md に追記）。
+  - ミューテーションのスクリプトは、ファイルの改行コードを確かめてから書く。このリポジトリのソースは CRLF で、複数行のパターンが 3 個とも 0 件一致になり、「検出した」の数に入っていなかった（最初の実行で `pattern matched 0 times`）。改行を揃えて回し直した。
