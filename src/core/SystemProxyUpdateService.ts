@@ -32,8 +32,8 @@ export type ManualFallbackOutcome = 'engaged' | 'autoOff' | 'notConfigured';
  * network must not keep it from engaging (#67), and an engaged fallback keeps
  * working through a test that proves nothing (#97).
  */
-function fallbackEngages(state: ProxyState, verdict: ProxyEndpointVerdict): boolean {
-    return verdict === 'alive' || (verdict === 'unknown' && state.autoModeOff !== true);
+function fallbackEngages(_state: ProxyState, verdict: ProxyEndpointVerdict): boolean {
+    return verdict !== 'unreachable';
 }
 
 export class SystemProxyUpdateService {
