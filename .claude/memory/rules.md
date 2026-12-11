@@ -85,6 +85,8 @@
   出力を消さず、unit lane と host lane は `out/test/**/*.test.js` をすべて拾う。T04 のブランチでビルドした
   `out/test/security/CredentialDisplayMasking.test.js`（と `out/test/realProxyStateManager.js`）が、T04 のマージ前の
   main から作ったブランチの unit lane で失敗した（#108）。node で `out/**/*.js` と `src/**/*.ts` を突き合わせて探す。
+  まとめて消すなら `rm -rf out`（`out` は gitignore 済み、`compile` が作り直す）。#152 のブランチのビルドが残った
+  main で、`ProxyMonitor.noSystemProxyTest.test.js` が `setNoSystemProxyTest is not a function` で落ちた（#153）。
 
 - **外部仕様の表（Unicode のプロパティなど）は、実物で両方向に確かめる。** 表が実物を覆うこと（漏れ 0）と、
   表のうちその性質を名乗る行が実物に含まれること（非該当 0）。Devin の下書きは Kaithi の記号（U+110BD〜U+110CD）と
@@ -213,6 +215,7 @@
   ローカルの npm 11 とは文言が違った（v3.2.12 の publish が止まった、#88）。
 - **npm は `config delete` で最後のキーを消すと、user config ファイル自体を消す。**
   実 npm テストで削除後にファイルを読むなら、先に存在を確かめる（#85）。
+- **audit の修正版が、すべての親の semver の範囲に入るなら、`npm update <pkg>` で lockfile だけを直す。** `overrides` は親が版を固定しているときだけ使う。`npm ls <pkg> --all` で全部の親が 1 つの版に dedupe されたかを確かめ、`git diff --stat` が `package-lock.json` だけかを見る — verified by: `cross-spawn` 7.0.6 → 7.1.2 で 4 つの親（cross-env、execa、foreground-child、eslint）が 1 つの 7.1.2 になり、差分は lockfile の 3 行、`npm audit --audit-level=critical` は exit 0（#153）。
 - **npm は password だけでなく、UUID と `npm_…` の token の形も `config get` で伏せ字にする。** 書き込みの確認と読み戻しは 3 つの形をすべて「保護された値」として扱う。補償（partial write の巻き戻し）は user 層だけを読む: 合成された `inspectProxy` を使うと、global 層の値を user の `.npmrc` に写す — verified by: `NpmConfigManager.test.ts` と `NpmConfigManager.partialwrite.test.ts` の `(#138)` が修正前に落ち、実物の npm のプローブで user のファイルが空のまま残った（#138）。
 
 ## 世代フェンス
