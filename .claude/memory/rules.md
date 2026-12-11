@@ -437,13 +437,19 @@
 
 - **publish run が失敗しても、push したタグは付け替えない。** 公開前に止まったなら次の patch 版で出し、
   CHANGELOG の失敗した版に「Not published」と理由を書く（v3.2.12 → v3.2.13、#88）。
+  例外: 外部の一時的な失敗で、publish の job がまだ 1 つも動いていない（build が落ちて 2 つとも skipped）とき
+  だけ、`gh run rerun <run-id> --failed` で同じタグ・同じ commit のまま再実行してよい。先に
+  `gh run view <run-id> --log-failed` で失敗の行を読み、リポジトリのコードに関係しないこと、同じ commit の
+  main の CI が通っていること、workflow のファイルが前の版と同じことを確かめる。v3.2.23 は build の
+  `apt-get update` が、runner に入っている `packages.microsoft.com` の 403（exit 100）で落ち、attempt 2 で
+  成功した。コミットの中身が原因の失敗は、今までどおり次の patch 版で出す。
 
 - **リリースコミットは `CHANGELOG.md` + `package.json` + `package-lock.json` の 3 ファイルだけ。**
   版上げは `npm version <x.y.z> --no-git-tag-version`（lifecycle script なし）。
   タグは annotated で `Release vX.Y.Z`。PR を main に merge してから main HEAD に打つ。
 
 - **`vsce publish` / `ovsx publish` の成功ログは「アップロード成功」であって「公開反映」ではない。**
-  実測で Open VSX 約 3〜6 分 / Marketplace 約 5〜9 分の遅延がある（v3.2.14 は約 7 分。v3.2.20 は workflow の完了から Open VSX 4〜6 分、Marketplace 6〜8.5 分。v3.2.22 は Open VSX 約 2 分、Marketplace 約 6 分）。
+  実測で Open VSX 約 3〜6 分 / Marketplace 約 5〜9 分の遅延がある（v3.2.14 は約 7 分。v3.2.20 は workflow の完了から Open VSX 4〜6 分、Marketplace 6〜8.5 分。v3.2.22 は Open VSX 約 2 分、Marketplace 約 6 分。v3.2.23 は Open VSX 約 2 分、Marketplace 約 7 分）。
   レジストリ API でバージョンが切り替わるまで「公開済み」と報告しない。
   Marketplace の判定は `https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery`（POST、
   `filterType: 7` に `<publisher>.<name>`）の `versions[0].version` で行う。版別アセット
@@ -462,6 +468,9 @@
   Open VSX の `files.readme` は `openvsx.eclipsecontent.org` への 302 なので、curl は `-L` を付ける
   （付けないと 0 bytes になる、v3.2.13）。配信される README は、vsce が相対リンク（`LICENSE`）を
   GitHub の URL に書き換えた以外はリポジトリの README と同じになる。
+  Open VSX は `files.sha256`（`.../<版>/file/<publisher>.<name>-<版>.sha256`）で、保管しているパッケージの
+  sha256 を返す。publish の artifact の sha256 と比べると、中身が artifact そのものかも確かめられる
+  （v3.2.23 で一致）。
 
 ## 資格情報と URL
 
@@ -686,3 +695,7 @@
 - **VS Code の挙動を根拠にするときは、インストール済みバンドルのコードを `grep -o` で引用する。** 言い換えだけでは verifier が別の登録を見て食い違った（`http.proxy` の `scope:s?1:2`、PR #127）。
 
 - **タイミングで落ちるテストは、予算を広げる前に、どのタイマーが勝ったかとその仕組みを確かめる。** 「CI 機が止まった」と見て 200 ms から 1000 ms に広げたが、次の CI でも同じ無通信タイムアウトが勝った（PR #126、#127）。仕組みが分からないときは、テストを約束に絞り、分岐は fake で決定的に確かめる。
+
+- **ネイティブの Windows プログラム（`gh.exe`、`node`）に渡すパスは `$(cygpath -m <path>)` の `C:/Users/...` の形にする。`MSYS_NO_PATHCONV=1` を `export` したシェルで `$HOME/...` や `/c/...` を渡さない。** 変換されず、ドライブ直下からの相対パスとして扱われ、`C:\c\Users\<account>\...` に書かれる（v3.2.23 の公開確認で `gh run download -D "$HOME/tmp/..."` が VSIX を `C:\c\Users\<account>\tmp\...` に書き、`-D` の先は空のままだった。自分で作った 1 ファイルだけを、中身を確かめてから消した。`C:\c` には 2026-10〜11 の日付の他セッションのファイルが前からあり、触っていない）。`MSYS_NO_PATHCONV=1` は、`git show origin/main:.github/...` のように `:` 付きの引数が壊れる git のコマンドにだけ、そのコマンドの前に付ける。
+
+- **`~/tmp` の新しい clone には git の identity がない（グローバルも未設定）。** `git commit` が `Author identity unknown` で止まる。共有のチェックアウトの `git config --get user.name` / `user.email` を、その clone の repo-local に設定する（v3.2.23）。
