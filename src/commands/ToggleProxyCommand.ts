@@ -21,12 +21,8 @@ import { captureLogicalGeneration, sameLogicalIdentity } from '../core/LogicalGe
 import { ProxyMode, type ProxyState, type ProxyTestResult } from '../core/types';
 import { I18nManager } from '../i18n/I18nManager';
 import { Logger } from '../utils/Logger';
-import {
-    getDefaultAutoTimeout,
-    getDefaultTestUrls,
-    isProxyEndpointReachable,
-    testProxyConnectionParallel
-} from '../utils/ProxyUtils';
+import { isProxyEndpointReachable } from '../utils/ProxyUtils';
+import { testProxyConnectionAuto } from '../utils/AutoProxyConnectionTest';
 import { CommandContext, CommandResult } from './types';
 import { OutputChannelManager } from '../errors/OutputChannelManager';
 import { setRequiresAuthFromLiveUrls } from '../utils/ProxyStateSanitizer';
@@ -61,11 +57,16 @@ function setAutoModeOff(state: ProxyState): void {
     setRequiresAuthFromLiveUrls(state);
 }
 
-async function testFallbackProxy(proxyUrl: string): Promise<ProxyTestResult> {
-    const testResult = await testProxyConnectionParallel(
-        proxyUrl,
-        getDefaultTestUrls(),
-        getDefaultAutoTimeout()
+/**
+ * The fallback is tested like every automatic path, so one refused attempt
+ * during a network change does not turn Auto OFF (#150). Confirming an
+ * unreachable proxy takes up to ~32 s, which the user waits through here:
+ * the progress notification shows that the toggle is testing, not stuck.
+ */
+async function testFallbackProxy(ctx: CommandContext, proxyUrl: string): Promise<ProxyTestResult> {
+    const testResult = await ctx.userNotifier.showProgressNotification(
+        I18nManager.getInstance().t('progress.title.testingProxy'),
+        () => testProxyConnectionAuto(proxyUrl)
     );
     return testResult as ProxyTestResult;
 }
@@ -163,7 +164,7 @@ async function tryApplyManualFallback(
         return false;
     }
 
-    const testResult = await testFallbackProxy(manualProxyUrl);
+    const testResult = await testFallbackProxy(ctx, manualProxyUrl);
     state.lastTestResult = testResult;
     state.proxyReachable = isProxyEndpointReachable(testResult);
     state.lastTestTimestamp = Date.now();

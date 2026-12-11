@@ -5,7 +5,6 @@
 
 export { detectSystemProxySettings, detectSystemProxySettingsWithSource } from './SystemProxyDetectionUtils';
 export {
-    getDefaultAutoTimeout,
     getDefaultManualTimeout,
     getDefaultTestUrls,
     testProxyConnection,

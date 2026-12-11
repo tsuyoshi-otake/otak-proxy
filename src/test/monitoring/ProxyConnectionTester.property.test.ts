@@ -13,6 +13,7 @@ import { getPropertyTestRuns, getPropertyTestTimeout } from '../helpers';
 import { validProxyUrlGenerator } from '../generators';
 import { ProxyConnectionTester } from '../../monitoring/ProxyConnectionTester';
 import { UserNotifier } from '../../errors/UserNotifier';
+import { stubAutoConnectionTestOptions } from '../autoConnectionTestSupport';
 
 suite('ProxyConnectionTester Property Tests', function() {
     const numRuns = getPropertyTestRuns();
@@ -26,6 +27,10 @@ suite('ProxyConnectionTester Property Tests', function() {
         sandbox = sinon.createSandbox();
         mockNotifier = sandbox.createStubInstance(UserNotifier);
         tester = new ProxyConnectionTester(mockNotifier as unknown as UserNotifier);
+        // These properties are about one test's result, cache, and
+        // notifications; a generated loopback URL that refuses would otherwise
+        // wait out the unreachable confirmation (#150) on every run.
+        stubAutoConnectionTestOptions(sandbox, { retestDelaysMs: [] });
     });
 
     teardown(() => {

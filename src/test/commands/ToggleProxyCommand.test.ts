@@ -13,6 +13,8 @@ import { I18nManager } from '../../i18n/I18nManager';
 import { ApplyLockService } from '../../remediation/ApplyLockService';
 import { runProxyApplyAttempt } from '../../remediation/ProxyApplyAttempt';
 import { ProxyRemediationService } from '../../remediation/ProxyRemediationService';
+import * as ProxyConnectionTest from '../../utils/ProxyConnectionTest';
+import { stubAutoConnectionTestOptions } from '../autoConnectionTestSupport';
 
 suite('ToggleProxyCommand Unit Tests', () => {
     let sandbox: sinon.SinonSandbox;
@@ -55,6 +57,16 @@ suite('ToggleProxyCommand Unit Tests', () => {
     async function close(server: http.Server): Promise<void> {
         await new Promise<void>((resolve, reject) => {
             server.close(error => error ? reject(error) : resolve());
+        });
+    }
+
+    async function listenOn(server: http.Server, port: number): Promise<void> {
+        await new Promise<void>((resolve, reject) => {
+            server.once('error', reject);
+            server.listen(port, '127.0.0.1', () => {
+                server.removeListener('error', reject);
+                resolve();
+            });
         });
     }
 
@@ -259,10 +271,14 @@ suite('ToggleProxyCommand Unit Tests', () => {
     });
 
     test('should not use unreachable manual proxy as Auto fallback', async function() {
-        this.timeout(5000);
+        // Four refused attempts (#150); a refused localhost connect can take
+        // about two seconds on Windows.
+        this.timeout(20000);
         const server = http.createServer();
         const port = await listen(server);
         await close(server);
+        const attempts = sandbox.spy(ProxyConnectionTest, 'testProxyConnectionParallel');
+        stubAutoConnectionTestOptions(sandbox, { sleep: async () => {} });
 
         const { ctx, getState, applyCalls } = createContext(
             {
@@ -276,6 +292,7 @@ suite('ToggleProxyCommand Unit Tests', () => {
         const state = getState();
 
         assert.strictEqual(result.success, true);
+        assert.strictEqual(attempts.callCount, 4, 'Auto OFF only after three retests confirmed the refusal');
         assert.strictEqual(state.mode, ProxyMode.Auto);
         assert.strictEqual(state.autoProxyUrl, undefined);
         assert.strictEqual(state.autoModeOff, true);
@@ -286,6 +303,63 @@ suite('ToggleProxyCommand Unit Tests', () => {
             url: '',
             enabled: false
         });
+    });
+
+    test('a manual fallback refused once and answering on the retest is used, not Auto OFF (#150)', async function() {
+        this.timeout(20000);
+        const closed = http.createServer();
+        const port = await listen(closed);
+        await close(closed);
+
+        // The port refuses the first attempt and answers by the retest: the
+        // proxy restarted, or the network came back, while the toggle tested.
+        const proxy = http.createServer();
+        proxy.on('connect', (_request, socket) => {
+            socket.write('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n');
+            socket.destroy();
+        });
+        let proxyStarted = false;
+        const attempts = sandbox.spy(ProxyConnectionTest, 'testProxyConnectionParallel');
+        stubAutoConnectionTestOptions(sandbox, {
+            sleep: async () => {
+                if (!proxyStarted) {
+                    await listenOn(proxy, port);
+                    proxyStarted = true;
+                }
+            }
+        });
+
+        try {
+            const { ctx, getState, applyCalls } = createContext(
+                {
+                    mode: ProxyMode.Manual,
+                    manualProxyUrl: `http://127.0.0.1:${port}`
+                },
+                async () => {}
+            );
+            const progress = sandbox.spy(ctx.userNotifier, 'showProgressNotification');
+
+            const result = await executeToggleProxy(ctx);
+            const state = getState();
+
+            assert.strictEqual(result.success, true);
+            assert.strictEqual(attempts.callCount, 2, 'the refused attempt is retested once');
+            assert.strictEqual(state.mode, ProxyMode.Auto);
+            assert.strictEqual(state.autoModeOff, false);
+            assert.strictEqual(state.usingFallbackProxy, true);
+            assert.strictEqual(state.autoProxyUrl, `http://127.0.0.1:${port}`);
+            assert.strictEqual(state.lastTestResult?.failureKind, 'authRequired');
+            assert.deepStrictEqual(applyCalls[applyCalls.length - 1], {
+                url: `http://127.0.0.1:${port}`,
+                enabled: true
+            });
+            assert.ok(progress.calledWith(i18n.t('progress.title.testingProxy')),
+                'the toggle shows that it is testing while it confirms');
+        } finally {
+            if (proxyStarted) {
+                await close(proxy);
+            }
+        }
     });
 
     test('should serialize rapid toggles and apply each transition in order', async () => {

@@ -14,16 +14,18 @@ import {
     TestResult,
     testProxyConnectionParallel,
     getDefaultTestUrls,
-    getDefaultAutoTimeout,
     getDefaultManualTimeout,
     sanitizeProxyUrl
 } from '../utils/ProxyUtils';
+import { testProxyConnectionAuto } from '../utils/AutoProxyConnectionTest';
 
 /**
  * ProxyConnectionTester manages proxy connection testing
  *
  * Features:
- * - Auto mode: 3 second timeout, parallel execution, brief notifications
+ * - Auto mode: 3 second timeout, parallel execution, brief notifications; an
+ *   unreachable verdict is confirmed by backoff retests before it is
+ *   returned (#150)
  * - Manual mode: 5 second timeout, detailed results
  * - Result caching for each proxy URL
  * - Test-in-progress tracking
@@ -41,7 +43,9 @@ export class ProxyConnectionTester {
 
     /**
      * Execute automatic proxy test (3 second timeout, parallel execution)
-     * Used for background/periodic testing
+     * Used for background/periodic testing. A result that proves the proxy
+     * unreachable is retested after a backoff and returned only when every
+     * attempt agrees (#150), so the test stays in progress for up to ~32 s.
      *
      * @param proxyUrl - The proxy URL to test
      * @returns Test result
@@ -50,11 +54,7 @@ export class ProxyConnectionTester {
         this.testInProgress = true;
 
         try {
-            const result = await testProxyConnectionParallel(
-                proxyUrl,
-                getDefaultTestUrls(),
-                getDefaultAutoTimeout()
-            );
+            const result = await testProxyConnectionAuto(proxyUrl);
 
             // Cache the result
             this.lastTestResult.set(proxyUrl, result);

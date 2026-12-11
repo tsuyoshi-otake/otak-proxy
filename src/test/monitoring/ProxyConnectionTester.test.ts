@@ -6,9 +6,13 @@
  */
 
 import * as assert from 'assert';
+import * as http from 'http';
 import * as sinon from 'sinon';
 import { ProxyConnectionTester } from '../../monitoring/ProxyConnectionTester';
 import { UserNotifier } from '../../errors/UserNotifier';
+import * as ProxyConnectionTest from '../../utils/ProxyConnectionTest';
+import { proxyEndpointVerdict } from '../../utils/ProxyTestFailure';
+import { stubAutoConnectionTestOptions } from '../autoConnectionTestSupport';
 
 suite('ProxyConnectionTester Test Suite', () => {
     let sandbox: sinon.SinonSandbox;
@@ -91,6 +95,105 @@ suite('ProxyConnectionTester Test Suite', () => {
             // After completion, should not be in progress
             assert.strictEqual(tester.isTestInProgress(), false,
                 'Should not be in progress after completion');
+        });
+
+        // Real sockets on 127.0.0.1. A refused localhost connect can take
+        // about two seconds on Windows, hence the timeouts.
+        suite('confirming an unreachable verdict (#150)', () => {
+            async function listenOn(server: http.Server, port = 0): Promise<number> {
+                return new Promise((resolve, reject) => {
+                    server.once('error', reject);
+                    server.listen(port, '127.0.0.1', () => {
+                        server.removeListener('error', reject);
+                        const address = server.address();
+                        if (typeof address === 'object' && address !== null) {
+                            resolve(address.port);
+                            return;
+                        }
+                        reject(new Error('Unable to determine test proxy port'));
+                    });
+                });
+            }
+
+            async function close(server: http.Server): Promise<void> {
+                await new Promise<void>((resolve, reject) => {
+                    server.close(error => error ? reject(error) : resolve());
+                });
+            }
+
+            /** A port that refuses connections: nothing listens on it. */
+            async function refusedPort(): Promise<number> {
+                const server = http.createServer();
+                const port = await listenOn(server);
+                await close(server);
+                return port;
+            }
+
+            test('a proxy that keeps refusing is unreachable after three retests', async function() {
+                this.timeout(20000);
+                const proxyUrl = `http://127.0.0.1:${await refusedPort()}`;
+                const attempts = sandbox.spy(ProxyConnectionTest, 'testProxyConnectionParallel');
+                const inProgressWhileWaiting: boolean[] = [];
+                stubAutoConnectionTestOptions(sandbox, {
+                    sleep: async () => {
+                        inProgressWhileWaiting.push(tester.isTestInProgress());
+                    }
+                });
+
+                const result = await tester.testProxyAuto(proxyUrl);
+
+                assert.strictEqual(attempts.callCount, 4);
+                assert.strictEqual(result.failureKind, 'endpointUnreachable');
+                assert.strictEqual(proxyEndpointVerdict(result), 'unreachable');
+                assert.deepStrictEqual(inProgressWhileWaiting, [true, true, true],
+                    'the scheduler must see the test in progress while it waits to retest');
+                assert.strictEqual(tester.isTestInProgress(), false);
+                assert.strictEqual(tester.getLastTestResult(proxyUrl), result, 'the confirmed result is cached');
+            });
+
+            test('a proxy refused once and answering on the retest is not unreachable', async function() {
+                this.timeout(20000);
+                const port = await refusedPort();
+                const proxy = http.createServer();
+                proxy.on('connect', (_request, socket) => {
+                    socket.write('HTTP/1.1 407 Proxy Authentication Required\r\n\r\n');
+                    socket.destroy();
+                });
+                let proxyStarted = false;
+                const attempts = sandbox.spy(ProxyConnectionTest, 'testProxyConnectionParallel');
+                stubAutoConnectionTestOptions(sandbox, {
+                    sleep: async () => {
+                        if (!proxyStarted) {
+                            await listenOn(proxy, port);
+                            proxyStarted = true;
+                        }
+                    }
+                });
+
+                try {
+                    const result = await tester.testProxyAuto(`http://127.0.0.1:${port}`);
+
+                    assert.strictEqual(attempts.callCount, 2);
+                    assert.strictEqual(result.failureKind, 'authRequired');
+                    assert.strictEqual(proxyEndpointVerdict(result), 'alive');
+                } finally {
+                    if (proxyStarted) {
+                        await close(proxy);
+                    }
+                }
+            });
+
+            test('a manual test is not retested', async function() {
+                this.timeout(20000);
+                const attempts = sandbox.spy(ProxyConnectionTest, 'testProxyConnectionParallel');
+                const auto = stubAutoConnectionTestOptions(sandbox, { sleep: async () => {} });
+
+                const result = await tester.testProxyManual(`http://127.0.0.1:${await refusedPort()}`);
+
+                assert.strictEqual(attempts.callCount, 1);
+                assert.strictEqual(auto.callCount, 0);
+                assert.strictEqual(result.failureKind, 'endpointUnreachable');
+            });
         });
     });
 
