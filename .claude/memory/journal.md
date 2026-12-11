@@ -2523,7 +2523,7 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
 ## 2026-12-11 — #153 cross-spawn 7.0.6 → 7.1.2（CI の audit を通す）
 
 **Issue**: #153
-**PR**: （ブランチ `chore/153-cross-spawn-7.1.2`、base `5f96873`）
+**PR**: #155（ブランチ `chore/153-cross-spawn-7.1.2`、base `5f96873`）
 **コミット**: `8fa0b58`（lockfile の更新）。この記録は同じ PR の docs(memory) コミット
 **分担**: 到達性の確認、供給網の確認、更新、テスト、PR は Claude Code。
 
