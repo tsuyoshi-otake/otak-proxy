@@ -163,6 +163,10 @@ export class ExtensionInitializer {
             return captureLogicalGeneration(await this.context.proxyStateManager.getState());
         });
 
+        // Without a system proxy, only the manual fallback can end Auto: OFF,
+        // so the monitor retests it on the connection-test cadence (#152).
+        this.proxyMonitor.setNoSystemProxyTest(() => this.systemProxyUpdateService.retestManualFallback());
+
         return this.proxyMonitor;
     }
 

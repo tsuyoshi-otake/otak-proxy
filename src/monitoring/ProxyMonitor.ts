@@ -129,6 +129,15 @@ export class ProxyMonitor extends EventEmitter {
     }
 
     /**
+     * Sets what a check that detects no system proxy tests, on the connection
+     * test cadence: the manual fallback that Auto: OFF is waiting for (#152).
+     * `test` resolves true when it ran a connection test.
+     */
+    setNoSystemProxyTest(test: () => Promise<boolean>): void {
+        this.connectionState.noSystemProxyTest = test;
+    }
+
+    /**
      * Starts proxy monitoring
      * Sets up polling interval and connection test scheduler
      */

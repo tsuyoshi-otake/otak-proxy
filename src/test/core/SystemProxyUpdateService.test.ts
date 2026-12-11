@@ -668,6 +668,115 @@ suite('SystemProxyUpdateService Tests', () => {
         });
     });
 
+    suite('the manual fallback retest while Auto is OFF without a system proxy (#152)', () => {
+        const manual = 'http://manual.example:3128';
+        const failed = (overrides: Record<string, unknown>) => ({
+            success: false,
+            proxyUrl: manual,
+            testUrls: ['https://example.com'],
+            errors: [{ url: 'https://example.com', message: 'failed' }],
+            timestamp: 0,
+            ...overrides
+        });
+        const offWithoutSystemProxy = (): ProxyState => ({
+            mode: ProxyMode.Auto,
+            autoModeOff: true,
+            usingFallbackProxy: false,
+            manualProxyUrl: manual,
+            lastDetectionKind: 'direct'
+        });
+
+        setup(() => {
+            state = offWithoutSystemProxy();
+            configValues.enableFallback = true;
+        });
+
+        const proofs: Array<[string, Record<string, unknown>]> = [
+            ['a successful canary', { success: true, errors: [] }],
+            ['a 407 from the fallback', { failureKind: 'authRequired', proxyEndpointOk: true }],
+            ['a TCP connection to the fallback whose canary timed out', { failureKind: 'timeout', proxyConnected: true }]
+        ];
+        for (const [name, result] of proofs) {
+            test(`${name} is proof: Auto leaves OFF on the fallback, applies it, and says so`, async () => {
+                connectionTester!.testProxyAuto.resolves(failed(result));
+
+                assert.strictEqual(await service.retestManualFallback(), true);
+
+                sinon.assert.calledOnceWithExactly(connectionTester!.testProxyAuto, manual);
+                sinon.assert.calledWith(applyProxyStub, manual, true);
+                assert.strictEqual(state.autoModeOff, false);
+                assert.strictEqual(state.autoProxyUrl, manual);
+                assert.strictEqual(state.usingFallbackProxy, true);
+                assert.strictEqual(state.fallbackProxyUrl, manual);
+                assert.strictEqual(state.lastDetectionSource, 'fallback');
+                assert.strictEqual(state.convergencePending, false);
+                sinon.assert.calledWith(notifyStub, 'fallback.usingManualProxy', sinon.match.any);
+            });
+        }
+
+        const noProof: Array<[string, Record<string, unknown>]> = [
+            ['a refused connection (unreachable)', { failureKind: 'endpointUnreachable', proxyEndpointOk: false }],
+            ['a DNS failure (proves neither, #97)', { failureKind: 'dns' }],
+            ['a timeout before any connection (proves neither, #97)', { failureKind: 'timeout' }]
+        ];
+        for (const [name, result] of noProof) {
+            test(`${name} keeps Auto: OFF and writes nothing`, async () => {
+                connectionTester!.testProxyAuto.resolves(failed(result));
+
+                assert.strictEqual(await service.retestManualFallback(), true, 'a test ran');
+
+                sinon.assert.calledOnce(connectionTester!.testProxyAuto);
+                sinon.assert.notCalled(saveStateStub);
+                sinon.assert.notCalled(applyProxyStub);
+                sinon.assert.notCalled(notifyStub);
+                assert.deepStrictEqual(state, offWithoutSystemProxy());
+            });
+        }
+
+        const notAwaiting: Array<[string, () => void]> = [
+            ['mode Off', () => { state.mode = ProxyMode.Off; }],
+            ['mode Manual', () => { state.mode = ProxyMode.Manual; }],
+            ['Auto not OFF', () => { state.autoModeOff = false; }],
+            ['a system proxy held under Auto: OFF', () => { state.autoProxyUrl = 'http://detected.example:8080'; }],
+            ['the fallback already in use', () => {
+                state = { ...state, autoModeOff: false, autoProxyUrl: manual, usingFallbackProxy: true, fallbackProxyUrl: manual };
+            }],
+            ['no manual proxy configured', () => { state.manualProxyUrl = undefined; }],
+            ['the fallback disabled', () => { configValues.enableFallback = false; }],
+            ['no connection tester', () => { connectionTester = null; }]
+        ];
+        for (const [name, arrange] of notAwaiting) {
+            test(`nothing is tested or written with ${name}`, async () => {
+                arrange();
+                const before = { ...state };
+
+                assert.strictEqual(await service.retestManualFallback(), false);
+
+                if (connectionTester) {
+                    sinon.assert.notCalled(connectionTester.testProxyAuto);
+                }
+                sinon.assert.notCalled(saveStateStub);
+                sinon.assert.notCalled(applyProxyStub);
+                assert.deepStrictEqual(state, before);
+            });
+        }
+
+        test('a toggle committed during the test makes the result stale: nothing is saved, applied, or announced', async () => {
+            connectionTester!.testProxyAuto.callsFake(async () => {
+                state = { ...state, mode: ProxyMode.Off };
+                return failed({ success: true, errors: [] });
+            });
+
+            assert.strictEqual(await service.retestManualFallback(), true);
+
+            assert.strictEqual(state.mode, ProxyMode.Off);
+            assert.strictEqual(state.usingFallbackProxy, false);
+            sinon.assert.notCalled(saveStateStub);
+            sinon.assert.notCalled(applyProxyStub);
+            sinon.assert.notCalled(notifyStub);
+        });
+    });
+
     suite('split-routing changes with the same primary URL (#108)', () => {
         type DetectedShape = {
             proxyUrl: string | null;
