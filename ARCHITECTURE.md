@@ -387,6 +387,11 @@ syncManager.on('syncStateChanged', (status) => { /* Update sync state */ });
    No system proxy detected and Auto: OFF: the monitor retests the
    manual fallback at the connection-test interval and switches to it
    once it answers (SystemProxyUpdateService.retestManualFallback, #152)
+   Every path that looks for the manual fallback (startup, startup with
+   a PAC/WPAD, the monitor's proxy-loss report, the retest) decides with
+   one rule, fallbackEngages(state, verdict): from Auto: OFF only an
+   `alive` verdict takes over; from any other state the fallback takes
+   over unless the verdict is `unreachable` (#158, #67)
    ↓
 7. StatusBarManager.update()
    └─→ Update UI
@@ -683,7 +688,7 @@ Two serialized sections keep the ordering consistent without deadlocking:
   - `updateConfig()`: Dynamic configuration update
 - **Events**: `proxyChanged`, `proxyTestComplete`, `proxyStateChanged`, `checkComplete`, `allRetriesFailed`
 - **Default config**: 30s polling, 1s debounce, 3 retries, connection testing enabled (60s interval, measured from the start of the previous test)
-- **No system proxy (#152)**: a check that detects neither a proxy URL nor a PAC/WPAD runs the test set with `setNoSystemProxyTest()` instead of a proxy test: `SystemProxyUpdateService.retestManualFallback()`, wired by `ExtensionInitializer`. It keeps the proxy test's cadence (`ProxyMonitorConnection.runNoSystemProxyTestIfDue`): a polling check once the test interval has passed since the last test started, a focus or configuration check at once, never while a connection test runs, and never in a check that reports a change (its `proxyChanged` handler resolves the fallback itself). The retest acts only while Auto is OFF with no proxy held and a fallback configured, leaves Auto: OFF only on an `alive` verdict (#97), and commits through the generation fence, so a toggle during the test makes it stale. A run that tested nothing does not restart the interval; one that threw does
+- **No system proxy (#152)**: a check that detects neither a proxy URL nor a PAC/WPAD runs the test set with `setNoSystemProxyTest()` instead of a proxy test: `SystemProxyUpdateService.retestManualFallback()`, wired by `ExtensionInitializer`. It keeps the proxy test's cadence (`ProxyMonitorConnection.runNoSystemProxyTestIfDue`): a polling check once the test interval has passed since the last test started, a focus or configuration check at once, never while a connection test runs, and never in a check that reports a change (its `proxyChanged` handler resolves the fallback itself). The retest acts only while Auto is OFF with no proxy held and a fallback configured, leaves Auto: OFF only on an `alive` verdict (#97; the rule every fallback path shares, `fallbackEngages`, #158), and commits through the generation fence, so a toggle during the test makes it stale. A run that tested nothing does not restart the interval; one that threw does
 - **Failed generation capture**: `executeCheck` captures the state generation inside its `try`; a rejection ends the check as a failed detection (no events, in-progress flag released)
 
 #### ProxyMonitorState

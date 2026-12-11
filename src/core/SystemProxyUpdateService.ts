@@ -4,7 +4,7 @@ import { Logger } from '../utils/Logger';
 import { assignDetectedProxyToState, clearDetectedSplitFields, splitApplyOptionsFromState, splitRoutingIdentity } from '../config/DetectedProxyValue';
 import { isUnsupportedAutoConfig, type ProxyDetectionWithSource } from '../config/SystemProxyDetector';
 import { unsupportedAutoConfigKindLabel } from '../diagnostics/unsupportedAutoConfig';
-import { detectSystemProxySettingsWithSource, isProxyEndpointReachable, proxyEndpointVerdict } from '../utils/ProxyUtils';
+import { detectSystemProxySettingsWithSource, proxyEndpointVerdict, type ProxyEndpointVerdict } from '../utils/ProxyUtils';
 import { clearPendingThenPublish, newConvergencePendingToken } from './ApplyConvergence';
 import { InitializerContext } from './ExtensionInitializerTypes';
 import { commitUnlessStale, publishUnlessStale } from './GenerationFence';
@@ -13,7 +13,28 @@ import { applyProxyThroughContext } from './ProxyApplyInvoker';
 import { AppliedProxySource, ProxyMode, ProxyState, SystemProxyCheckOutcome } from './types';
 import { setRequiresAuthFromLiveUrls } from '../utils/ProxyStateSanitizer';
 
-export type ManualFallbackOutcome = 'engaged' | 'unreachable' | 'notConfigured';
+/**
+ * What `resolveManualFallback` made of the manual fallback: it took over
+ * ('engaged'), Auto is OFF without it ('autoOff': it was refused, or it is not
+ * proven where Auto: OFF needs proof), or there is none to consider
+ * ('notConfigured').
+ */
+export type ManualFallbackOutcome = 'engaged' | 'autoOff' | 'notConfigured';
+
+/**
+ * Whether a manual fallback whose test showed `verdict` takes over from `state`.
+ *
+ * Auto: OFF was entered because an endpoint did not answer, so only proof that
+ * the fallback answers (`alive`) leaves it. A DNS failure or a timeout before
+ * any connection (`unknown`) proves nothing: engaging on it wrote the fallback
+ * to every target on a network where it cannot be reached (#158).
+ * From any other state a fallback that is not refused takes over: a flaky
+ * network must not keep it from engaging (#67), and an engaged fallback keeps
+ * working through a test that proves nothing (#97).
+ */
+function fallbackEngages(state: ProxyState, verdict: ProxyEndpointVerdict): boolean {
+    return verdict === 'alive' || (verdict === 'unknown' && state.autoModeOff !== true);
+}
 
 export class SystemProxyUpdateService {
     constructor(
@@ -148,8 +169,8 @@ export class SystemProxyUpdateService {
         const config = vscode.workspace.getConfiguration('otakProxy');
         const fallbackEnabled = config.get<boolean>('enableFallback', true);
 
-        if (fallbackEnabled && state.manualProxyUrl && await this.isFallbackReachable(state.manualProxyUrl)) {
-            // The fallback answering is the proof that leaves Auto: OFF (#97).
+        if (fallbackEnabled && state.manualProxyUrl && fallbackEngages(state, await this.testFallback(state.manualProxyUrl))) {
+            // The fallback taking over leaves Auto: OFF only on proof that it answers (#97, #158).
             state.autoModeOff = false;
             state.autoProxyUrl = state.manualProxyUrl;
             state.usingFallbackProxy = true;
@@ -159,7 +180,7 @@ export class SystemProxyUpdateService {
             return;
         }
 
-        // A PAC/WPAD is not resolved and no fallback answered: nothing proves the
+        // A PAC/WPAD is not resolved and no fallback took over: nothing proves the
         // endpoint Auto: OFF removed is back, so Auto: OFF stays (only a state
         // that was not OFF is normalized to `false`).
         state.autoModeOff = state.autoModeOff === true;
@@ -325,13 +346,13 @@ export class SystemProxyUpdateService {
 
     /**
      * Auto's rule for "no system proxy": use the manual URL when fallback is
-     * enabled and the URL answers, otherwise turn Auto OFF. Startup detection
-     * and the monitor's proxyChanged path both resolve through here, so a proxy
-     * lost mid-session (VPN disconnect) ends up where a proxy missing at
-     * startup would (#85).
+     * enabled and it takes over (`fallbackEngages`), otherwise turn Auto OFF.
+     * Startup detection and the monitor's proxyChanged path both resolve
+     * through here, so a proxy lost mid-session (VPN disconnect) ends up where
+     * a proxy missing at startup would (#85).
      *
-     * Mutates `state` for 'engaged' and 'unreachable'. 'notConfigured' leaves
-     * it untouched: each caller keeps its own no-fallback behavior.
+     * Mutates `state` for 'engaged' and 'autoOff'. 'notConfigured' leaves it
+     * untouched: each caller keeps its own no-fallback behavior.
      */
     async resolveManualFallback(state: ProxyState): Promise<ManualFallbackOutcome> {
         const config = vscode.workspace.getConfiguration('otakProxy');
@@ -342,7 +363,8 @@ export class SystemProxyUpdateService {
             return 'notConfigured';
         }
 
-        if (await this.isFallbackReachable(manualProxyUrl)) {
+        const verdict = await this.testFallback(manualProxyUrl);
+        if (fallbackEngages(state, verdict)) {
             this.engageFallback(state, manualProxyUrl);
             return 'engaged';
         }
@@ -354,8 +376,8 @@ export class SystemProxyUpdateService {
         state.lastDetectionSource = undefined;
         clearDetectedSplitFields(state);
         setRequiresAuthFromLiveUrls(state);
-        Logger.log('Fallback proxy not reachable - Auto Mode OFF');
-        return 'unreachable';
+        Logger.log(`Fallback proxy not usable (${verdict}) - Auto Mode OFF`);
+        return 'autoOff';
     }
 
     /**
@@ -365,10 +387,12 @@ export class SystemProxyUpdateService {
      * stayed OFF until a toggle, a restart, or a system proxy change.
      *
      * Auto: OFF was entered because this fallback did not answer, so only
-     * proof that it answers (`alive`) leaves it; a result that proves neither
-     * (a DNS failure, a timeout before any connection) keeps Auto: OFF and
-     * writes nothing (#97). A toggle, sync, or detection that commits during
-     * the test makes the result stale, and it changes nothing.
+     * proof that it answers (`alive`, `fallbackEngages`) leaves it; a result
+     * that proves neither (a DNS failure, a timeout before any connection)
+     * keeps Auto: OFF and writes nothing (#97). Startup and the monitor's
+     * proxy-loss report leave Auto: OFF on the same proof (#158). A toggle,
+     * sync, or detection that commits during the test makes the result stale,
+     * and it changes nothing.
      *
      * @returns Whether a connection test ran.
      */
@@ -384,7 +408,7 @@ export class SystemProxyUpdateService {
         const maskedUrl = this.context.sanitizer.maskPassword(fallbackUrl);
         Logger.log(`Retesting fallback proxy: ${maskedUrl}`);
         const verdict = proxyEndpointVerdict(await connectionTester.testProxyAuto(fallbackUrl));
-        if (verdict !== 'alive') {
+        if (!fallbackEngages(state, verdict)) {
             Logger.log(`Fallback proxy ${maskedUrl} not proven reachable (${verdict}) - Auto Mode stays OFF`);
             return true;
         }
@@ -437,14 +461,17 @@ export class SystemProxyUpdateService {
         setRequiresAuthFromLiveUrls(state);
     }
 
-    private async isFallbackReachable(proxyUrl: string): Promise<boolean> {
+    /**
+     * What one test of the manual fallback proves. Without a connection tester
+     * nothing can be tested, and nothing takes over: that counts as `unreachable`.
+     */
+    private async testFallback(proxyUrl: string): Promise<ProxyEndpointVerdict> {
         const connectionTester = this.getConnectionTester();
         if (!connectionTester) {
-            return false;
+            return 'unreachable';
         }
 
         Logger.log(`Testing fallback proxy: ${this.context.sanitizer.maskPassword(proxyUrl)}`);
-        const testResult = await connectionTester.testProxyAuto(proxyUrl);
-        return isProxyEndpointReachable(testResult);
+        return proxyEndpointVerdict(await connectionTester.testProxyAuto(proxyUrl));
     }
 }

@@ -1,7 +1,12 @@
 /**
- * #152 end to end: Auto: OFF with no system proxy is retested in the
- * background, and Auto returns on the manual fallback once the fallback takes
- * the connection, without a toggle.
+ * Auto: OFF and the manual fallback, end to end.
+ *
+ * #152: Auto: OFF with no system proxy is retested in the background, and Auto
+ * returns on the manual fallback once the fallback takes the connection,
+ * without a toggle.
+ * #158: every other path that looks for the fallback (startup, startup with a
+ * PAC/WPAD, the monitor reporting the system proxy gone) leaves Auto: OFF on
+ * the same proof, and on nothing less.
  *
  * The extension's own wiring (ExtensionInitializer → ProxyMonitor →
  * SystemProxyUpdateService), a revision-checked state store, and real CONNECT
@@ -14,20 +19,25 @@ import * as http from 'http';
 import * as net from 'net';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
+import type { ProxyDetectionWithSource } from '../../config/SystemProxyDetector';
 import { ExtensionInitializer } from '../../core/ExtensionInitializer';
 import { InitializerContext } from '../../core/ExtensionInitializerTypes';
 import { ProxyMode, ProxyState } from '../../core/types';
 import { ProxyChangeLogger } from '../../monitoring/ProxyChangeLogger';
 import { testProxyConnectionParallel } from '../../utils/ProxyConnectionTest';
 import { TestResult } from '../../utils/ProxyUtils';
+import * as DetectUtils from '../../utils/SystemProxyDetectionUtils';
 import { InputSanitizer } from '../../validation/InputSanitizer';
 
-suite('Auto: OFF without a system proxy retests the manual fallback (#152)', function() {
+suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
     this.timeout(15000);
 
     const fallback = 'http://fallback.example.com:3128';
+    const removedProxy = 'http://removed.example.com:8080';
     const testTimeoutMs = 500;
     const dnsTarget = 'http://no-such-host.invalid:8080';
+    const noSystemProxy: ProxyDetectionWithSource = { proxyUrl: null, source: null, kind: 'direct', capability: 'supported' };
+    const pacDetection: ProxyDetectionWithSource = { proxyUrl: null, source: 'windows', kind: 'pac', capability: 'unsupported' };
 
     type Apply = { url: string; enabled: boolean; autoModeOffAtApply: boolean | undefined };
 
@@ -116,8 +126,9 @@ suite('Auto: OFF without a system proxy retests the manual fallback (#152)', fun
         sandbox.restore();
     });
 
-    /** One extension window that detects no system proxy. */
+    /** One extension window that detects no system proxy, at startup and in the monitor. */
     function harness(initial: ProxyState) {
+        const startupDetection = sandbox.stub(DetectUtils, 'detectSystemProxySettingsWithSource').resolves(noSystemProxy);
         let stored: ProxyState = { ...initial, revision: 1 };
         const applies: Apply[] = [];
         const notices: string[] = [];
@@ -204,6 +215,16 @@ suite('Auto: OFF without a system proxy retests the manual fallback (#152)', fun
             /** One monitor check; resolves after the events it emitted were handled. */
             async check(trigger: 'polling' | 'focus'): Promise<void> {
                 await (monitor as unknown as { executeCheck(trigger: string): Promise<unknown> }).executeCheck(trigger);
+                await (window as unknown as { proxyMonitorEventQueue: Promise<void> }).proxyMonitorEventQueue;
+            },
+            /** The startup check: the OS reports `detection`, and Auto resolves it. */
+            async startup(detection: ProxyDetectionWithSource = noSystemProxy): Promise<void> {
+                startupDetection.resolves(detection);
+                await window.checkAndUpdateSystemProxy();
+            },
+            /** The monitor reporting that the system proxy it knew is gone. */
+            async systemProxyGone(): Promise<void> {
+                monitor.emit('proxyChanged', { proxyUrl: null, source: null, timestamp: Date.now(), success: true });
                 await (window as unknown as { proxyMonitorEventQueue: Promise<void> }).proxyMonitorEventQueue;
             }
         };
@@ -340,4 +361,106 @@ suite('Auto: OFF without a system proxy retests the manual fallback (#152)', fun
         assert.deepStrictEqual(window.tested, []);
         assertStillOff(window);
     });
+
+    // #158: the paths that look for the fallback without the background retest.
+    // Auto: OFF was entered because an endpoint did not answer, so each of them
+    // leaves it on proof that the fallback answers, and on nothing less.
+
+    /** Auto: OFF after the system proxy of the other network did not answer; no system proxy here. */
+    const offAfterSystemProxy = (): ProxyState => offWithoutSystemProxy({
+        autoProxyUrl: removedProxy,
+        proxyReachable: false,
+        lastDetectionKind: 'singleProxy',
+        lastDetectionSource: 'windows'
+    });
+    /** A system proxy in use that nothing has judged unreachable. */
+    const onWithSystemProxy = (): ProxyState => ({
+        mode: ProxyMode.Auto,
+        autoModeOff: false,
+        autoProxyUrl: removedProxy,
+        lastDetectionKind: 'singleProxy',
+        lastDetectionSource: 'windows',
+        manualProxyUrl: fallback,
+        usingFallbackProxy: false
+    });
+    const assertOffWithNothingEnabled = (window: ReturnType<typeof harness>) => {
+        assert.strictEqual(window.state().autoModeOff, true, 'Auto: OFF is not left');
+        assert.strictEqual(window.state().usingFallbackProxy, false);
+        assert.strictEqual(window.state().fallbackProxyUrl, undefined);
+        assert.notStrictEqual(window.state().autoProxyUrl, fallback);
+        assert.deepStrictEqual(enables(window.applies), [], 'nothing is enabled under Auto: OFF');
+        assert.ok(!window.notices.includes('fallback.usingManualProxy'), 'the fallback is not announced');
+    };
+    const assertOnFallback = (window: ReturnType<typeof harness>) => {
+        assertNoEnableUnderAutoOff(window.applies);
+        assert.deepStrictEqual(enables(window.applies).map(apply => apply.url), [fallback]);
+        assert.strictEqual(window.state().autoModeOff, false);
+        assert.strictEqual(window.state().autoProxyUrl, fallback);
+        assert.strictEqual(window.state().usingFallbackProxy, true);
+        assert.strictEqual(window.state().fallbackProxyUrl, fallback);
+        assert.deepStrictEqual(window.notices.filter(key => key === 'fallback.usingManualProxy'), ['fallback.usingManualProxy']);
+    };
+
+    const paths: Array<[string, (window: ReturnType<typeof harness>) => Promise<void>]> = [
+        ['startup without a system proxy', window => window.startup()],
+        ['startup with an unsupported PAC', window => window.startup(pacDetection)],
+        ['the monitor reporting the system proxy gone', window => window.systemProxyGone()]
+    ];
+
+    for (const [pathName, run] of paths) {
+        suite(pathName, () => {
+            test('from Auto: OFF, a DNS failure proves nothing: Auto stays OFF and nothing is written to any target (#158)', async () => {
+                const window = harness(offAfterSystemProxy());
+                window.route(fallback, dnsTarget);
+
+                await run(window);
+
+                assert.deepStrictEqual(window.tested, [fallback]);
+                assertOffWithNothingEnabled(window);
+            });
+
+            test('from Auto: OFF, a refused fallback keeps Auto: OFF', async () => {
+                const window = harness(offAfterSystemProxy());
+                window.route(fallback, refusedTarget);
+
+                await run(window);
+
+                assert.deepStrictEqual(window.tested, [fallback]);
+                assertOffWithNothingEnabled(window);
+            });
+
+            test('from Auto: OFF, a fallback that takes the TCP connection is proof: Auto returns on it', async () => {
+                const window = harness(offAfterSystemProxy());
+                window.route(fallback, hangTarget);
+
+                await run(window);
+
+                assert.deepStrictEqual(window.tested, [fallback]);
+                assertOnFallback(window);
+            });
+
+            test('outside Auto: OFF, a DNS failure still lets the fallback take over (#67)', async () => {
+                const window = harness(onWithSystemProxy());
+                window.route(fallback, dnsTarget);
+
+                await run(window);
+
+                assert.deepStrictEqual(window.tested, [fallback]);
+                assertOnFallback(window);
+            });
+
+            test('a toggle during the test wins: the fallback that answered is not applied', async () => {
+                const window = harness(offAfterSystemProxy());
+                window.route(fallback, hangTarget);
+                window.duringNextTest(() => window.write(current => ({ ...current, mode: ProxyMode.Off })));
+
+                await run(window);
+
+                assert.strictEqual(window.state().mode, ProxyMode.Off);
+                assert.strictEqual(window.state().usingFallbackProxy, false);
+                assert.deepStrictEqual(enables(window.applies), []);
+                assert.ok(!window.notices.includes('fallback.usingManualProxy'));
+            });
+        });
+    }
 });
