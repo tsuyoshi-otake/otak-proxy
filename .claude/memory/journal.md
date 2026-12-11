@@ -2519,3 +2519,37 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
 
 - Learning: 公開の遅延は、workflow の完了から Open VSX 4〜6 分、Marketplace 6〜8 分で、v3.2.20 と同じ範囲だった（rules.md の値の中）。
 - 片付けの注意: 検証役が別のフォルダに作ったビルドに、リポジトリの `node_modules` への junction があった（`otak-proxy-verifier4/base/node_modules`）。フォルダを消す前に `rmdir`（中身を辿らない）で junction だけを外した。
+
+## 2026-12-11 — #153 cross-spawn 7.0.6 → 7.1.2（CI の audit を通す）
+
+**Issue**: #153
+**PR**: #155（ブランチ `chore/153-cross-spawn-7.1.2`、base `5f96873`）
+**コミット**: `8fa0b58`（lockfile の更新）。この記録は同じ PR の docs(memory) コミット
+**分担**: 到達性の確認、供給網の確認、更新、テスト、PR は Claude Code。
+
+- 症状: CI の `npm audit --audit-level=critical` が `cross-spawn` 7.0.6 の advisory（critical 1 件、high 2 件）で落ち、main 向けの PR がすべて止まった（#151 で発覚。#150 の記録を参照）。
+- 確認（CLAUDE.md の手順）:
+  1. lockfile の版: 7.0.6、`dev: true`。親は cross-env 10.1.0（^7.0.6）、execa 5.1.1（^7.0.3、dotenvx 経由）、foreground-child 3.3.1（^7.0.6、@vscode/test-cli → c8 経由）、eslint 9.36.0（^7.0.6）。runtime の依存は無い。
+  2. 修正版の日数: 7.1.2 は 2026-11-29T03:57Z 公開、約 12 日（3 日の待機は過ぎている）。8.0.0 は ^7 の外なので使わない。
+  3. 到達性: Windows の開発機では届く（cross-env が npm script から `.cmd` の shim を起動する）。入力は `package.json` の script の固定の引数だけ。CI は Linux。
+  4. 供給網:
+     - tarball の差分（7.0.6 → 7.1.2）は `lib/parse.js` と `lib/util/escape.js`（cmd.exe / batch のエスケープ、改行の拒否、`%` の無害化、`/e:on /v:off`）、`readShebang` の fd を閉じる修正、`resolveCommand` の PATHEXT、`package.json`（files、devDeps、`prepare: husky`）だけ。
+     - install / postinstall の script なし。runtime の依存は同じ。`index.js` と `enoent.js` は同じ。
+     - タグ `v7.1.2` は commit `9bfd202` を指し、npm の `gitHead` と同じ。tarball のコード、`package.json`、LICENSE はタグのソースと同じ。
+     - 公開者は 7.0.6 と同じ唯一の maintainer。
+     - npm の provenance は無く、タグと commit に署名も無い（残るリスク）。
+     - 7.1.2 のパッケージの不可視 Unicode の走査は 0 件。
+- 判断: 今すぐ更新する。CI の門がすべての PR を止めている、待機の 3 日を過ぎている、供給網の確認が問題なし、^7 の中の lockfile だけの変更、到達はするが入力は信頼できるものだけ。
+- 修正: `npm update cross-spawn`。`package-lock.json` の 3 行だけ（version、resolved、integrity）。`package.json` は同じで、overrides は要らなかった（親がすべて 7.1.2 を受け入れる）。`npm ls cross-spawn --all` で 4 つの親が 1 つの 7.1.2 に dedupe されたことを確かめた。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| `npm audit --audit-level=critical` | exit 0（critical 0、cross-spawn は報告から消えた）。残りは low 1 / moderate 18 / high 8 で、この変更の範囲外 |
+| `npm run test:mvp` | exit 0（lint、unit 1613 + 90 passing / 5 pending、isolation、smoke 4）。npm script は Windows で cross-env 経由で動いた。1 回目は #152 のブランチでビルドした古い `out/test/ProxyMonitor.noSystemProxyTest.test.js` が残っていて 1 件落ちた（`setNoSystemProxyTest is not a function`）。`out/` を消して流し直した。unit の件数は以前の main の基準（1614）より 1 件少ない。`src` は main と同じで cross-spawn を参照するテストは無いが、原因は確かめていない |
+| テストのプロセス | 終わった後、mocha / vscode-test の残りなし |
+
+- Learning:
+  - 親がすべて修正版を範囲に含むなら、`npm update <pkg>` で lockfile だけを直せる。`npm ls <pkg> --all` で全部の親が 1 つの版に dedupe されたかを確かめる。
+  - rules.md の「ブランチを切り替えたら `out/` の古いビルドを消す」を守らずに流し、1 回目が落ちた。規則に今回の例を足した。
