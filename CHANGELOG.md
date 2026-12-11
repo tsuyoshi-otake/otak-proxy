@@ -1,5 +1,10 @@
 # Change Log
 
+## [3.2.23] - 2026-12-11
+
+### Fixed
+- Auto: OFF no longer ends on a manual fallback proxy that has not shown it answers. Starting VS Code with no system proxy, an unsupported PAC/WPAD configuration, or the system proxy disappearing used to apply the fallback proxy to Git, npm, VS Code and the terminal whenever its connection test was not refused, so a fallback that only the previous network can resolve was written after moving between networks. Auto now returns with the fallback proxy only when the test shows that it answers (a successful test, a response from the proxy such as 407, or a TCP connection to it). A DNS failure or a timeout before connecting keeps Auto: OFF and writes nothing, and the background retest brings Auto back once the fallback answers. While Auto is not OFF, the fallback proxy is still used unless it refuses the connection (#158).
+
 ## [3.2.22] - 2026-12-11
 
 ### Fixed
