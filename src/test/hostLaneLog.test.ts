@@ -201,6 +201,9 @@ suite('check-host-lane-log', () => {
 
     test('every required suite is declared by a test source that imports vscode, so no other lane runs it', () => {
         const testsDir = path.resolve(__dirname, '../..', 'src', 'test');
+        // The quote classes keep both lane predicates from reading this pattern as
+        // an import: they look for the literal text of one, so this file stays a unit test.
+        const importsVscode = /from ['"]vscode['"]|require\(['"]vscode['"]\)/;
         const sources = walk(testsDir)
             .filter(file => file.endsWith('.test.ts'))
             .map(file => ({ file, text: fs.readFileSync(file, 'utf8') }));
@@ -210,7 +213,7 @@ suite('check-host-lane-log', () => {
             assert.ok(owners.length >= 1, `no test source declares suite('${title}'): update REQUIRED_SUITES`);
             for (const owner of owners) {
                 assert.ok(
-                    /from 'vscode'|require\('vscode'\)/.test(owner.text),
+                    importsVscode.test(owner.text),
                     `${path.relative(testsDir, owner.file)} no longer imports vscode, so the unit lane runs ` +
                     `"${title}" and the host lane never prints it: drop it from REQUIRED_SUITES`
                 );
