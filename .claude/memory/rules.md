@@ -217,6 +217,7 @@
   実 npm テストで削除後にファイルを読むなら、先に存在を確かめる（#85）。
 - **audit の修正版が、すべての親の semver の範囲に入るなら、`npm update <pkg>` で lockfile だけを直す。** `overrides` は親が版を固定しているときだけ使う。`npm ls <pkg> --all` で全部の親が 1 つの版に dedupe されたかを確かめ、`git diff --stat` が `package-lock.json` だけかを見る — verified by: `cross-spawn` 7.0.6 → 7.1.2 で 4 つの親（cross-env、execa、foreground-child、eslint）が 1 つの 7.1.2 になり、差分は lockfile の 3 行、`npm audit --audit-level=critical` は exit 0（#153）。
 - **npm は password だけでなく、UUID と `npm_…` の token の形も `config get` で伏せ字にする。** 書き込みの確認と読み戻しは 3 つの形をすべて「保護された値」として扱う。補償（partial write の巻き戻し）は user 層だけを読む: 合成された `inspectProxy` を使うと、global 層の値を user の `.npmrc` に写す — verified by: `NpmConfigManager.test.ts` と `NpmConfigManager.partialwrite.test.ts` の `(#138)` が修正前に落ち、実物の npm のプローブで user のファイルが空のまま残った（#138）。
+- **CI の `npm audit --audit-level=critical` は、lockfile を変えなくても、新しい advisory の公開で落ちる。** PR の CI が audit だけで落ちたら、`git diff --stat main...HEAD -- package.json package-lock.json` が空かを見て、main の最後の CI の日付と advisory の `published_at`（`gh api advisories/<GHSA>`。Git Bash では先頭に `/` を付けない。付けるとパスに変換されて失敗する）を比べる。PR の変更が原因でなければ、依存の更新は CLAUDE.md の手順（lockfile の版、修正版の公開からの日数、到達性、供給網の確認）で別の Issue / PR にし、機能の PR に混ぜない — verified by: #151 の CI で `cross-spawn` 7.0.6（GHSA-ghv9-86vm-4v8m、2026-12-01 公開）が critical になった。lockfile は main と同じで、main の最後の CI（2026-11-14）は公開の前だった（#150）。
 
 ## 世代フェンス
 
@@ -584,6 +585,10 @@
   コメントのとおり「論理 identity は bypass を含む」と書いたが、比べている `noProxy` は本番のコードのどこからも
   書かれず、常に空だった（#108 項目 2 の 1 点目）。
 
+## 接続テストの判定
+
+- **Auto: OFF のような状態を変える判定は、1 回の `unreachable` で決めない。** 接続拒否（`ECONNREFUSED`）と経路なし（`EHOSTUNREACH` / `ENETUNREACH`）は、Wi-Fi の切り替え、スリープ復帰、VPN の再接続、プロキシの再起動で数秒だけ出る。自動テストは `testProxyConnectionAuto`（`src/utils/AutoProxyConnectionTest.ts`）だけを通し、判定が `unreachable` の間だけ約 2・4・8 秒（±25%）後に試し直す（最長約 32 秒）。手動テスト（`testProxyManual`）は 1 回のまま（結果が Auto を切らない）。待ちの長さと回数は、このファイルの定数だけで決まる — verified by: 実 socket のテスト 4 件が修正前の tester と toggle で落ち（試行回数 `1 !== 4` / `1 !== 2`）、修正後に通った（#150、PR #151）。
+
 ## VS Code ホストの前提
 
 - **`http.proxy` は local window で APPLICATION scope。Settings Sync で他の端末へ同期される。**
@@ -603,7 +608,7 @@
   `VSCODE_TEST_OPTIONS` で受け取り、このファイルを読まない（`@vscode/test-cli` 0.0.11 の `out/bin.mjs`、
   `out/cli/config.mjs`、`out/cli/platform/desktop.mjs` で確認）。CLI は `process.exit` するので、後片付けは同期の
   `exit` リスナー（`rmSync`）で書く。smoke の前後でプロファイルの数が変わらないことで確かめた（226 → 226、#108）。
-- **host lane の結果は、合計の行（`N passing` / `N failing`）で読む。exit code では読まない。** extension host が途中で落ちる（`crashed with code -2147483645`）と、テストは 474 件で止まり、合計の行は出ず、`npm test` は exit 0 を返した。同じコードの 2 回目は 679 passing / 7 failing で終わった。合計の行が無い run は、もう 1 回流す — verified by: 2026-11-14 の #135 の確認で 1 回目と 2 回目のログを比べた（#135）。
+- **host lane の結果は、合計の行（`N passing` / `N failing`）で読む。exit code では読まない。** extension host が途中で落ちる（`crashed with code -2147483645`）と、テストは 474 件で止まり、合計の行は出ず、`npm test` は exit 0 を返した。同じコードの 2 回目は 679 passing / 7 failing で終わった。合計の行が無い run は、もう 1 回流す — verified by: 2026-11-14 の #135 の確認で 1 回目と 2 回目のログを比べた（#135）。VS Code（1.106.3）をダウンロードした直後の run も、extension host がテストを 1 件も出さずに code 0 で終わり、`npm test` は exit 1 だった。もう 1 回流すと 682 passing / 7 failing（#150。原因は確かめていない）。
 
 ## ツール操作
 

@@ -699,8 +699,8 @@ Two serialized sections keep the ordering consistent without deadlocking:
 #### ProxyConnectionTester
 - **Responsibility**: Proxy connection testing (both Auto and Manual modes)
 - **Key features**:
-  - `testProxyAuto()`: 3s timeout, parallel execution, brief notifications
-  - `testProxyManual()`: 5s timeout, detailed notifications
+  - `testProxyAuto()`: 3s timeout, parallel execution, brief notifications. An `unreachable` verdict is retested after about 2, 4, and 8 s (±25% jitter) and returned only when every attempt agrees (`utils/AutoProxyConnectionTest.ts`, #150): one refused or unroutable test during a network change must not turn Auto OFF. A proxy that stays down is reported after at most ~32 s, and the test stays in progress, so the scheduler skips its tick meanwhile. The toggle's fallback test uses the same function, behind a progress notification
+  - `testProxyManual()`: 5s timeout, detailed notifications; never retested (its result never turns Auto OFF)
   - Result caching
   - Each attempt is a direct CONNECT written to its own `net.connect` / `tls.connect` socket (`utils/ProxyConnectRequest.ts`), not `http.request`: VS Code patches `http`/`https` to resolve a proxy per request, which could send the test of proxy P through the proxy in `http.proxy` and hide a refused P. The response head is read by hand (status line only, 16 KiB cap); a malformed head is `protocol`, a close before a complete head is `unknown`, a refused connection keeps its `ECONNREFUSED` code (`endpointUnreachable`)
   - No `ca` is passed to `tls.connect`, so an `https:` proxy certificate is checked against Node's CA list, `NODE_EXTRA_CA_CERTS` and, only in VS Code's certificate mode V2, the OS store
