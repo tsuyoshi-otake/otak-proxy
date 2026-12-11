@@ -1,5 +1,14 @@
 # Change Log
 
+## [3.2.22] - 2026-12-11
+
+### Fixed
+- Auto mode no longer turns OFF after a single failed connection test. When the proxy refuses the connection or there is no route to it, which is common for a few seconds after switching Wi-Fi, waking from sleep, reconnecting a VPN or restarting the proxy, the automatic test now tries again after about 2, 4 and 8 seconds and turns Auto OFF only if every attempt fails. The manual `Test Proxy` command still runs once (#150).
+- When no system proxy is detected and the manual fallback proxy could not be reached, Auto: OFF is now retested in the background at the connection-test interval (`otakProxy.testInterval`; four times longer while the window is unfocused, and at once when the window regains focus). Auto returns with the fallback proxy as soon as it answers, without a toggle. A DNS failure or a timeout before connecting does not count as an answer (#152).
+
+### Changed
+- Development dependency `cross-spawn` updated from 7.0.6 to 7.1.2 to clear a critical advisory in the CI dependency audit. It is used only by build and test tooling and is not included in the extension package (#153).
+
 ## [3.2.21] - 2026-11-14
 
 ### Fixed
