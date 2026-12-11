@@ -179,6 +179,7 @@
 - **不可視文字スキャナの免除は、「付けるか付けないか」で 1 ビットを運べてはいけない。** 数字の後ろのセレクタを免除すると、桁ごとに 1 ビット隠せた（37 バイトの JavaScript が findings 0）。キーキャップの基底は U+20E3 が続くときだけ免除し、絵文字の基底の後ろの単独のセレクタは 1 ファイル 32 個まで（隠せるのは最大 4 バイト）。連続の検出は、見える区切り文字を挟めば逃げられるので上限にならない — verified by: `InvisibleUnicode.test.ts` の `(#140)` が修正前に `0 !== 137` で落ちた（#140）。
 - **実物のプロセスを 1 ms の期限と競わせるテストは、速い Linux の CI でたまに落ちる。** `git` が timer より先に終わると、タイムアウトのテストが `success: true` になった（run 43539968947 で落ち、再実行で通った。Windows では一度も落ちていない）。タイムアウトのテストは子プロセスを seam（`commandSpawner`）で注入し、期限の時点でまだ動いていることをテスト側で保証する — verified by: `GitConfigManager.timeout.test.ts` を 3 回続けて流して通った（#138、`4184b5d`）。
 - **Codex の指摘は inline のコメントだけでなく、レビューの本文にも書かれる。** PR #142 の 1 回目（`e5d835a`）の P1 は本文だけにあり、inline の 6 件だけを読んで見落とした。指摘の取りこぼしを防ぐには、`pulls/<n>/reviews` の `body` と `pulls/<n>/comments` の両方を読む — verified by: 2 回目のレビューの前に本文を読み直して見つけた（#137、`670f259` で修正）。
+- **テストの helper の default parameter に `undefined` を渡すと、既定値に戻る。「値なし」のケースは overrides のオブジェクトで表す。** `offWithoutSystemProxy(undefined)` は fallback あり（既定値）になり、「fallback が無いと何もテストしない」のテストが、修正の後に落ちた（fallback ありの状態を組み立てていたので、再テストが走った）。原因は実装ではなくテストの組み立てだった。helper は `(overrides: Partial<ProxyState>)` を受け、`{ manualProxyUrl: undefined }` を渡す — verified by: helper を直した後、同じテストは「対象外」の経路を通って合格した（#152）。
 
 ## 外部ツールのスタブ
 
@@ -588,6 +589,8 @@
 ## 接続テストの判定
 
 - **Auto: OFF のような状態を変える判定は、1 回の `unreachable` で決めない。** 接続拒否（`ECONNREFUSED`）と経路なし（`EHOSTUNREACH` / `ENETUNREACH`）は、Wi-Fi の切り替え、スリープ復帰、VPN の再接続、プロキシの再起動で数秒だけ出る。自動テストは `testProxyConnectionAuto`（`src/utils/AutoProxyConnectionTest.ts`）だけを通し、判定が `unreachable` の間だけ約 2・4・8 秒（±25%）後に試し直す（最長約 32 秒）。手動テスト（`testProxyManual`）は 1 回のまま（結果が Auto を切らない）。待ちの長さと回数は、このファイルの定数だけで決まる — verified by: 実 socket のテスト 4 件が修正前の tester と toggle で落ち（試行回数 `1 !== 4` / `1 !== 2`）、修正後に通った（#150、PR #151）。
+
+- **Auto: OFF から出る判定は `proxyEndpointVerdict(result) === 'alive'` で決める。`isProxyEndpointReachable` は使わない。** `isProxyEndpointReachable` は `unknown`（DNS 失敗、接続前のタイムアウト）も届くと数える（`resolveManualFallback` が fallback に入るときの既存の判定）。OFF からの復帰に使うと、DNS が引けないだけで Auto に戻り、届かないプロキシを書き込む。システムプロキシなしの再テスト（`retestManualFallback`）は `alive` だけで fallback を使い、`unknown` と `unreachable` では何も書かない — verified by: `SystemProxyUpdateService.test.ts` の `(#152)` の dns / timeout のケースと、実 socket の flow テスト（DNS 失敗は OFF のまま）が通る（#152、PR #154）。
 
 ## VS Code ホストの前提
 

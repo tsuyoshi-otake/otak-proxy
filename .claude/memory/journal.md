@@ -2593,3 +2593,44 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
   - 待ち（合計 10.5〜17.5 秒）より長い瞬断は、今までどおり Auto: OFF になる。
 - 範囲外（別の作業）: システムプロキシが検出されず、手動の fallback にも届かないとき、Auto: OFF はバックグラウンドで再テストされない。`resetConnectionStateWhenNoProxy` がテストなしでスケジューラを止め、`resolveManualFallback` はプロキシの変更、起動、トグルのときだけ走る。README の「retested automatically in the background」と食い違う。
 - Learning: rules.md に 2 件追記した（「接続テストの判定」の節を新設: 状態を変える判定を 1 回の `unreachable` で決めない。「npm」の節: CI の audit は lockfile を変えなくても新しい advisory で落ちる）。host lane の「合計の行が無い run は、もう 1 回流す」に、VS Code のダウンロード直後の 1 回目の例を足した。
+
+## 2026-12-11 — #152 システムプロキシが無いとき、Auto: OFF が fallback を再テストしない
+
+**Issue**: #152
+**PR**: #154（ブランチ `fix/152-retest-auto-off-fallback`、base `fix/150-confirm-unreachable-verdict`。#151 の上に積んだ）
+**コミット**: `61eaf4e`（修正）。この記録は同じ PR の docs(memory) コミット
+**分担**: 調査、実装、テスト、PR は Claude Code。採点は独立した検証役（rubric-verifier）。
+
+- 症状: システムプロキシが検出されず、手動の fallback（`manualProxyUrl`）にも届かないと Auto: OFF になる。その後 fallback が戻っても、トグル、起動、プロキシの変更のどれかが起きるまで Auto: OFF のままだった。README の「retested automatically in the background」と食い違う（#150 の範囲外として記録したもの）。
+- 根本原因: `resetConnectionStateWhenNoProxy` が、システムプロキシが無いとテストなしでスケジューラを止める。`resolveManualFallback` はプロキシの変更、起動、トグルのときだけ走る。Auto: OFF から出る経路が、バックグラウンドに 1 本も無かった。
+- 修正:
+  - `src/monitoring/ProxyMonitorConnection.ts`: 検出の結果が「成功、プロキシなし、PAC/WPAD でない、変更の報告なし」のとき、`runNoSystemProxyTestIfDue` が注入されたテスト（`noSystemProxyTest`）を呼ぶ。間隔は既存のもの（`otakProxy.testInterval`、フォーカス中 60 秒、非フォーカス 4 倍）。フォーカスと設定の変更のときはすぐ。tester が使用中なら呼ばない（重ならない）。`false`（対象外）は時刻を記録せず、throw は記録してチェックを終える。
+  - `src/monitoring/ProxyMonitor.ts`: `setNoSystemProxyTest` を足した（監視は core を知らない。テストの中身は注入）。
+  - `src/core/ExtensionInitializer.ts`: `setNoSystemProxyTest(() => systemProxyUpdateService.retestManualFallback())` で繋いだ。
+  - `src/core/SystemProxyUpdateService.ts`: `retestManualFallback` を足した。対象は「Auto、`autoModeOff`、`autoProxyUrl` なし、fallback 未使用、`enableFallback`、`manualProxyUrl` あり」のときだけ。開始時に世代を取り、`testProxyAuto` の判定が `alive` のときだけ fallback を使い、`saveAndApplyAutoProxyState(started, …)` でフェンス付きで書く。DNS 失敗、接続前のタイムアウト（`unknown`）、`unreachable` では何も書かない。fallback の状態の組み立ては `engageFallback` にまとめ、`resolveManualFallback` も使う（挙動は同じ）。
+  - README と ARCHITECTURE に、バックグラウンドの再テストを書いた。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| fail-before | 新しい host lane の flow テスト 8 件のうち 5 件が修正前に落ちる。修正後は 23 件（flow 8 + サービス 15）が通る |
+| unit（監視、`ProxyMonitor.noSystemProxyTest.test.ts`） | 15 passing（間隔、フォーカス、非フォーカス 4 倍、使用中、重なりなし、PAC、WPAD、テスト無効から有効、検出失敗、フック無し） |
+| mutation | 9 個中 9 個を検出 |
+| `npm run test:mvp` | exit 0（lint、unit 1642 passing / 5 pending、isolation、smoke 90） |
+| host lane | 706 passing / 7 failing。失敗は既知の 7 件と同じ題名 |
+| 独立した検証役（rubric-verifier、9 項目） | 全部合格 |
+| テストのプロセス | 終わった後、mocha / vscode-test / Code の残りなし |
+
+- 実 socket のテスト（127.0.0.1）: 接続拒否 → 応答なし（hang）で復帰、407 で復帰、DNS 失敗は OFF のまま、テスト中のトグルが勝つ（結果は stale）、fallback なし、fallback 無効、テスト無効では何もしない。
+- 残るリスク:
+  - fallback が落ちている間、監視のチェックは 1 回あたり最長約 14〜32 秒止まる（#150 の再試行の分）。
+  - ウィンドウごとに、間隔ごとに 1 回テストする。
+  - プロキシの変更で走る fallback のテストと再テストが重ならないのは、共有の tester の使用中フラグだけによる（テストなし。重なってもフェンスが二重の適用を防ぐ）。
+  - 実際のネットワークでは試していない。
+- 範囲外（ユーザーの判断待ち）:
+  - PAC/WPAD の扱いが起動時と途中で非対称。
+  - 使用中の fallback の健全性チェックで `unknown` をどう数えるか。既存の `resolveManualFallback` は `isProxyEndpointReachable` を使うので、DNS 失敗（`unknown`）でも fallback に入る。
+- Learning:
+  - Auto: OFF から出る判定は `proxyEndpointVerdict === 'alive'`。`isProxyEndpointReachable` は `unknown` を届くと数えるので、OFF からの復帰に使うと DNS 失敗で Auto に戻る（rules.md に追記）。
+  - テストの helper の default parameter は、`undefined` を渡すと既定値に戻る。`offWithoutSystemProxy(undefined)` は「fallback なし」にならず、修正の後にそのテストが落ちた（原因はテストの組み立て）。「値なし」は overrides のオブジェクト（`{ manualProxyUrl: undefined }`）で表す（rules.md に追記）。
