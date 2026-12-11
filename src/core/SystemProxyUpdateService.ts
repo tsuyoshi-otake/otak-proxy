@@ -4,7 +4,7 @@ import { Logger } from '../utils/Logger';
 import { assignDetectedProxyToState, clearDetectedSplitFields, splitApplyOptionsFromState, splitRoutingIdentity } from '../config/DetectedProxyValue';
 import { isUnsupportedAutoConfig, type ProxyDetectionWithSource } from '../config/SystemProxyDetector';
 import { unsupportedAutoConfigKindLabel } from '../diagnostics/unsupportedAutoConfig';
-import { detectSystemProxySettingsWithSource, isProxyEndpointReachable } from '../utils/ProxyUtils';
+import { detectSystemProxySettingsWithSource, isProxyEndpointReachable, proxyEndpointVerdict } from '../utils/ProxyUtils';
 import { clearPendingThenPublish, newConvergencePendingToken } from './ApplyConvergence';
 import { InitializerContext } from './ExtensionInitializerTypes';
 import { commitUnlessStale, publishUnlessStale } from './GenerationFence';
@@ -343,14 +343,7 @@ export class SystemProxyUpdateService {
         }
 
         if (await this.isFallbackReachable(manualProxyUrl)) {
-            state.autoProxyUrl = manualProxyUrl;
-            state.autoModeOff = false;
-            state.usingFallbackProxy = true;
-            state.fallbackProxyUrl = manualProxyUrl;
-            state.lastDetectionSource = 'fallback';
-            clearDetectedSplitFields(state);
-            setRequiresAuthFromLiveUrls(state);
-            Logger.log(`Using fallback proxy: ${this.context.sanitizer.maskPassword(manualProxyUrl)}`);
+            this.engageFallback(state, manualProxyUrl);
             return 'engaged';
         }
 
@@ -363,6 +356,71 @@ export class SystemProxyUpdateService {
         setRequiresAuthFromLiveUrls(state);
         Logger.log('Fallback proxy not reachable - Auto Mode OFF');
         return 'unreachable';
+    }
+
+    /**
+     * Retests the manual fallback while Auto is OFF with no system proxy
+     * (#152). The monitor calls it on the connection-test cadence for a check
+     * that detected no system proxy; nothing else retests this state, so Auto
+     * stayed OFF until a toggle, a restart, or a system proxy change.
+     *
+     * Auto: OFF was entered because this fallback did not answer, so only
+     * proof that it answers (`alive`) leaves it; a result that proves neither
+     * (a DNS failure, a timeout before any connection) keeps Auto: OFF and
+     * writes nothing (#97). A toggle, sync, or detection that commits during
+     * the test makes the result stale, and it changes nothing.
+     *
+     * @returns Whether a connection test ran.
+     */
+    async retestManualFallback(): Promise<boolean> {
+        const state = await this.context.proxyStateManager.getState();
+        const fallbackUrl = this.fallbackAwaitingRetest(state);
+        const connectionTester = this.getConnectionTester();
+        if (!fallbackUrl || !connectionTester) {
+            return false;
+        }
+
+        const started = captureLogicalGeneration(state);
+        const maskedUrl = this.context.sanitizer.maskPassword(fallbackUrl);
+        Logger.log(`Retesting fallback proxy: ${maskedUrl}`);
+        const verdict = proxyEndpointVerdict(await connectionTester.testProxyAuto(fallbackUrl));
+        if (verdict !== 'alive') {
+            Logger.log(`Fallback proxy ${maskedUrl} not proven reachable (${verdict}) - Auto Mode stays OFF`);
+            return true;
+        }
+
+        this.engageFallback(state, fallbackUrl);
+        await this.saveAndApplyAutoProxyState(started, state, undefined);
+        return true;
+    }
+
+    /** The fallback a retest is for: Auto is OFF, holds no proxy, and a fallback is configured. */
+    private fallbackAwaitingRetest(state: ProxyState): string | undefined {
+        if (
+            state.mode !== ProxyMode.Auto ||
+            state.autoModeOff !== true ||
+            state.autoProxyUrl ||
+            state.usingFallbackProxy
+        ) {
+            return undefined;
+        }
+
+        const config = vscode.workspace.getConfiguration('otakProxy');
+        if (!config.get<boolean>('enableFallback', true)) {
+            return undefined;
+        }
+        return state.manualProxyUrl || undefined;
+    }
+
+    private engageFallback(state: ProxyState, manualProxyUrl: string): void {
+        state.autoProxyUrl = manualProxyUrl;
+        state.autoModeOff = false;
+        state.usingFallbackProxy = true;
+        state.fallbackProxyUrl = manualProxyUrl;
+        state.lastDetectionSource = 'fallback';
+        clearDetectedSplitFields(state);
+        setRequiresAuthFromLiveUrls(state);
+        Logger.log(`Using fallback proxy: ${this.context.sanitizer.maskPassword(manualProxyUrl)}`);
     }
 
     private async applyFallbackProxyState(state: ProxyState): Promise<void> {

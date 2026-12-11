@@ -1,3 +1,4 @@
+import { isUnsupportedAutoConfig } from '../config/SystemProxyDetector';
 import { Logger } from '../utils/Logger';
 import { LogicalGeneration } from '../core/LogicalGeneration';
 import { isProxyEndpointReachable, isProxyEndpointUnreachable, TestResult } from '../utils/ProxyUtils';
@@ -27,6 +28,12 @@ export interface ProxyMonitorConnectionState {
     lastConnectionTestAt: number | null;
     events: ProxyMonitorConnectionEvents;
     captureGeneration?: () => Promise<LogicalGeneration | undefined>;
+    /**
+     * What a check that detects no system proxy tests instead of a proxy: the
+     * manual fallback that Auto: OFF is waiting for (#152). Resolves true when
+     * it ran a connection test; only then does the test interval restart.
+     */
+    noSystemProxyTest?: () => Promise<boolean>;
 }
 
 export function createProxyMonitorConnectionState(
@@ -40,7 +47,8 @@ export function createProxyMonitorConnectionState(
         lastProxyReachable: false,
         lastConnectionTestAt: null,
         events,
-        captureGeneration: undefined
+        captureGeneration: undefined,
+        noSystemProxyTest: undefined
     };
 }
 
@@ -126,6 +134,7 @@ export async function handleConnectionDetectionResult(
     }
 
     resetConnectionStateWhenNoProxy(state, result);
+    await runNoSystemProxyTestIfDue(state, result, trigger, proxyChanged || proxyChange !== undefined, config);
 }
 
 export function isConnectionProxyReachable(state: ProxyMonitorConnectionState): boolean {
@@ -385,5 +394,50 @@ function resetConnectionStateWhenNoProxy(
     if (result.success && !result.proxyUrl) {
         stopConnectionScheduler(state);
         state.lastProxyReachable = false;
+    }
+}
+
+/**
+ * Runs {@link ProxyMonitorConnectionState.noSystemProxyTest} for a check that
+ * detected no system proxy — neither a URL nor a PAC/WPAD (#152). It keeps the
+ * cadence of the proxy connection test: a polling check runs it once the test
+ * interval has passed since the last test started, any other check (focus,
+ * configuration) at once, and never while a connection test is running. A
+ * check that reports a change runs nothing: its proxyChanged handler resolves
+ * the fallback itself.
+ */
+async function runNoSystemProxyTestIfDue(
+    state: ProxyMonitorConnectionState,
+    result: ProxyDetectionResult,
+    trigger: ProxyCheckTrigger,
+    reportsChange: boolean,
+    config: ProxyMonitorConfig
+): Promise<void> {
+    const test = state.noSystemProxyTest;
+    if (
+        !test ||
+        !config.enableConnectionTest ||
+        !result.success ||
+        result.proxyUrl ||
+        isUnsupportedAutoConfig(result) ||
+        reportsChange ||
+        (trigger === 'polling' && !isConnectionTestDue(state, config)) ||
+        isConnectionTesterBusy(state)
+    ) {
+        return;
+    }
+
+    const startedAt = Date.now();
+    let tested = true;
+    try {
+        tested = await test();
+    } catch (error) {
+        // Counted like a test that ran: a failure that repeats waits for the
+        // test interval instead of running again at every poll.
+        const message = error instanceof Error ? error.message : String(error);
+        Logger.warn(`Connection test without a system proxy failed: ${message}`);
+    }
+    if (tested) {
+        state.lastConnectionTestAt = startedAt;
     }
 }
