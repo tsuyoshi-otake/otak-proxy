@@ -74,6 +74,7 @@ This extension publishes to the Visual Studio Marketplace **and** the Open VSX R
 ## Release Pipeline
 - `.github/workflows/publish-vscode.yml` runs on pushed `v*` tags only (no `workflow_dispatch`): the build job verifies `GITHUB_REF` is `refs/tags/v` + `package.json` version and that the tagged commit sits on `origin/main` (`scripts/release/check-release-ref.mjs`), then packages and scans the VSIX; a `check-tokens` job verifies both registry secrets up front so a missing token fails before any partial publish; one job per registry (`needs: [build, check-tokens]`) downloads that artifact and publishes without `--skip-duplicate`, so an already-published version fails instead of passing silently.
 - `.github/workflows/ci.yml` runs the same lint / unit / smoke / package / VSIX-scan steps on pull requests and pushes to `main`, plus `npm audit --audit-level=critical`; concurrency cancels superseded pull-request runs only, so every `main` push is tested to completion.
+- A second `ci.yml` job, `extension-host-tests`, runs the whole VS Code extension-host lane (`xvfb-run -a npm test`) in parallel with the first. The unit lane drops every test file that imports `vscode` and smoke runs only `@smoke` tests, so this job is the only CI path for those regression tests (#160). `vscode-test` can exit 0 when the extension host dies, so the job keeps the lane's output and `scripts/ci/check-host-lane-log.mjs` fails it unless mocha reported `N passing` with no `N failing` and each suite in `REQUIRED_SUITES` ran a passing test.
 - Every workflow job has `timeout-minutes`, every `uses:` is pinned to a full commit SHA with a `# vX.Y.Z` comment, every `actions/checkout` sets `persist-credentials: false`, and `permissions:` is `contents: read`; `src/test/releaseWorkflowPolicy.test.ts` enforces this.
 - `.github/dependabot.yml` proposes weekly npm and GitHub Actions updates with a 3-day `cooldown`; the cooldown applies to version updates only, not security-update PRs, so the minimum release age is checked by hand on those.
 
@@ -100,6 +101,7 @@ This extension publishes to the Visual Studio Marketplace **and** the Open VSX R
   - `npm run test:vscode` / `npm run test:vscode:fast`
   - `npm run test:smoke` (runs only tests tagged with `@smoke`)
   - `npm run test:mvp` (lint + unit(parallel) + smoke)
+- CI: the `extension-host-tests` job in `ci.yml` runs this lane in full on every pull request and `main` push (see Release Pipeline). `REQUIRED_SUITES` in `scripts/ci/check-host-lane-log.mjs` names the top-level suites that only this lane runs; rename a suite and that list together (`src/test/hostLaneLog.test.ts` fails in the unit lane when a title goes stale).
 
 ### Plain Node unit tests
 - Command: `npm run test:unit` (runs Mocha directly against built `out/test/**/*.test.js`).
