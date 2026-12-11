@@ -19,6 +19,8 @@
   stable test ID が 5 件。CI はこのスクリプトを実行しない）で、#108 項目 4 の C8 は「exit 0」と書いたため、無関係の
   既存の問題で fail になった（独立検証が `git archive main` で同じ 5 件を確かめた）。
 
+- **CI（`ci.yml`）が流すのは `test:unit:parallel` と `test:smoke` だけで、`from 'vscode'` を import するテストは CI で走らない。** `scripts/run-unit-tests.mjs` の `isVscodeDependentTestFile` が、`vscode` を import するファイルと `.integration.` を unit lane から外す。smoke は `@smoke` を付けたテスト（`extension.test.ts` の 4 件）だけ。`SystemProxyUpdateService.test.ts`、`AutoOffFallback.flow.test.ts`（#152、#158 の回帰テスト）、`ExtensionInitializer` のテストは host lane（`npm test`）でしか走らない。CI が緑でも、これらは検証されていない。Auto の fallback や Auto: OFF を触る変更は、host lane をローカルで流して、上の既知 7 件との差を取るまで検証したことにしない。host なしで速く回すなら、直接 mocha に shim を付ける（`--require scripts/vscode-shim.cjs`、これらのファイルも走る）— verified by: #158 の `test:mvp` の unit lane の出力に `#158` の行も `SystemProxyUpdateService Tests` の行も 0 件。同じファイルを shim 付きの直接 mocha で回すと走った（#158）。
+
 - **`npm run test:unit:parallel` は `--bail` 付き。** 失敗の全体像が見えない。
   全件を見たいときは `out/test/**/*.test.js` から VS Code 依存と `.integration.` を除いた
   一覧を作り、`npx mocha --require ./scripts/vscode-shim.cjs --ui tdd --exit` を直接叩く。
@@ -590,7 +592,9 @@
 
 - **Auto: OFF のような状態を変える判定は、1 回の `unreachable` で決めない。** 接続拒否（`ECONNREFUSED`）と経路なし（`EHOSTUNREACH` / `ENETUNREACH`）は、Wi-Fi の切り替え、スリープ復帰、VPN の再接続、プロキシの再起動で数秒だけ出る。自動テストは `testProxyConnectionAuto`（`src/utils/AutoProxyConnectionTest.ts`）だけを通し、判定が `unreachable` の間だけ約 2・4・8 秒（±25%）後に試し直す（最長約 32 秒）。手動テスト（`testProxyManual`）は 1 回のまま（結果が Auto を切らない）。待ちの長さと回数は、このファイルの定数だけで決まる — verified by: 実 socket のテスト 4 件が修正前の tester と toggle で落ち（試行回数 `1 !== 4` / `1 !== 2`）、修正後に通った（#150、PR #151）。
 
-- **Auto: OFF から出る判定は `proxyEndpointVerdict(result) === 'alive'` で決める。`isProxyEndpointReachable` は使わない。** `isProxyEndpointReachable` は `unknown`（DNS 失敗、接続前のタイムアウト）も届くと数える（`resolveManualFallback` が fallback に入るときの既存の判定）。OFF からの復帰に使うと、DNS が引けないだけで Auto に戻り、届かないプロキシを書き込む。システムプロキシなしの再テスト（`retestManualFallback`）は `alive` だけで fallback を使い、`unknown` と `unreachable` では何も書かない — verified by: `SystemProxyUpdateService.test.ts` の `(#152)` の dns / timeout のケースと、実 socket の flow テスト（DNS 失敗は OFF のまま）が通る（#152、PR #154）。
+- **Auto: OFF から出る判定は `proxyEndpointVerdict(result) === 'alive'` で決める。`isProxyEndpointReachable` は使わない。** `isProxyEndpointReachable` は `unknown`（DNS 失敗、接続前のタイムアウト）も届くと数える。OFF からの復帰に使うと、DNS が引けないだけで Auto に戻り、届かないプロキシを書き込む（#152 の時点では `resolveManualFallback` と PAC/WPAD の経路がこの判定のまま残っていて、#158 で直した。次の規則）。システムプロキシなしの再テスト（`retestManualFallback`）は `alive` だけで fallback を使い、`unknown` と `unreachable` では何も書かない — verified by: `SystemProxyUpdateService.test.ts` の `(#152)` の dns / timeout のケースと、実 socket の flow テスト（`AutoOffFallback.flow.test.ts`、DNS 失敗は OFF のまま）が通る（#152、PR #154）。
+
+- **Auto: OFF から fallback に入る条件は、経路ごとに書かず 1 つの述語に置く。** `SystemProxyUpdateService` の `fallbackEngages(state, verdict)`（`alive`、または `unknown` かつ `autoModeOff !== true`）を、起動、PAC/WPAD、監視の「システムプロキシが消えた」（`resolveManualFallback`）、再テスト（`retestManualFallback`）の全部が通る。#152 は再テストだけを `alive` にしたので、同じ Auto: OFF から fallback に入る残りの経路が `unknown`（DNS 失敗、接続前のタイムアウト）で OFF を外し続けた。ネットワークを移った後に、前のネットワークでしか名前が引けない fallback が書かれる（#158）。OFF でない状態は `unreachable` 以外で fallback を使う（#67 の前提のまま。`autoModeOff` が未設定の状態も OFF ではない）。これはシステムプロキシの endpoint 単位の規則（`applyEndpointVerdict`、新しい endpoint は OFF を外す）とは別の規則なので、混ぜない。`ToggleProxyCommand.tryApplyManualFallback`（Off から Auto へのトグル）は、利用者が明示した操作なので `isProxyEndpointReachable` のまま — verified by: 修正前に新しいテスト 10 件が落ちた（単体 7 + 実 socket 3。起動、PAC/WPAD、監視の消失の 3 経路すべて）。修正後は通り、ミューテーション 8 個中 8 個を検出した（旧規則、`alive` だけ、PAC だけ旧規則、`resolveManualFallback` だけ旧規則、再テストだけ旧規則、`autoModeOff` 未設定を OFF 扱い、tester なしを `unknown` 扱い、OFF 以外で `unreachable` も使う）（#158）。
 
 ## VS Code ホストの前提
 
