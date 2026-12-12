@@ -38,7 +38,7 @@ jobs:
         run: npm ci
 
       - name: Install Linux test dependencies
-        run: sudo apt-get update && sudo apt-get install -y xvfb
+        run: node scripts/ci/install-linux-test-dependencies.mjs
 
       - name: Lint
         run: npm run lint
@@ -91,7 +91,7 @@ jobs:
         run: npm ci
 
       - name: Install Linux test dependencies
-        run: sudo apt-get update && sudo apt-get install -y xvfb
+        run: node scripts/ci/install-linux-test-dependencies.mjs
 
       # `npm test` compiles, downloads VS Code and runs every test file that
       # imports `vscode`. The output is kept for the next step; shell: bash
