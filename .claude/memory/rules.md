@@ -89,6 +89,8 @@
   main から作ったブランチの unit lane で失敗した（#108）。node で `out/**/*.js` と `src/**/*.ts` を突き合わせて探す。
   まとめて消すなら `rm -rf out`（`out` は gitignore 済み、`compile` が作り直す）。#152 のブランチのビルドが残った
   main で、`ProxyMonitor.noSystemProxyTest.test.js` が `setNoSystemProxyTest is not a function` で落ちた（#153）。
+  #166 のブランチでビルドした `hostIdentityLeak.test.js` が #165 のブランチに残り、`test:mvp` の unit lane が
+  `ERR_MODULE_NOT_FOUND` で 1 件落ちた。規則があったのに、切り替えた直後に `rm -rf out` から始めなかった（#165）。
 
 - **外部仕様の表（Unicode のプロパティなど）は、実物で両方向に確かめる。** 表が実物を覆うこと（漏れ 0）と、
   表のうちその性質を名乗る行が実物に含まれること（非該当 0）。Devin の下書きは Kaithi の記号（U+110BD〜U+110CD）と
@@ -463,6 +465,13 @@
   （付けないと 0 bytes になる、v3.2.13）。配信される README は、vsce が相対リンク（`LICENSE`）を
   GitHub の URL に書き換えた以外はリポジトリの README と同じになる。
 
+- **ワークフローに `apt-get` を直書きしない。`update && install` の連鎖は、使っていないリポジトリの失敗でインストールを飛ばす。**
+  v3.2.23 の公開が、使っていない `packages.microsoft.com` の 403 で `apt-get update` が exit 100 になり、
+  Ubuntu のアーカイブにある xvfb のインストールが `&&` で飛ばされて落ちた（run 48794543242 の 1 回目、#165）。
+  `node scripts/ci/install-linux-test-dependencies.mjs` を呼ぶ: update の失敗は `::warning::`、`install -y xvfb` が関門。
+  `releaseWorkflowPolicy.test.ts` が、`xvfb-run` を使うジョブごとにこのスクリプトを最初の使用の前に呼ぶことと、
+  ワークフローに apt が直書きされないことを固定している。再実行で凌いだ障害は、同じ連鎖が他にないか探して設計から直す。
+
 ## 資格情報と URL
 
 - **SecretStorage の資格情報キーは、公開 URL の WHATWG href の sha256。保存する URL の綴りはキーに影響しない。**
@@ -645,7 +654,9 @@
   全 173 行が LF になった（#88）。CRLF のファイルは node で書き換え、CRLF 数と LF 数が一致することを確かめる。
 
 - **Git Bash の `grep -c $'\r$'` は CR を数えられない。** LF だけのファイルでも全行が一致した。
-  改行コードは node で `\r\n` と `\n` の数を数えて確かめる（#85）。
+  改行コードは node で `\r\n` と `\n` の数を数えて確かめる（#85）。`-P '\r$'` は text mode で CR が剥がれて 0 になる。
+  `tr -cd '\r' < file | wc -c` か `git ls-files --eol` でも数えられる。rubric の Verify に `grep` での数え方を書かない:
+  #165 の独立検証役は、手順どおりに全ファイル LF の変更を「全 6 ファイル CRLF」と報告した（`git ls-files --eol` は `i/lf w/lf`）。
 
 - **`rm -rf` を含む Bash コマンドは権限で拒否される。** テストの隔離ディレクトリは消さず、
   実行ごとに新しい名前（`iso-<版>-<時刻>` など）で作る（#88）。

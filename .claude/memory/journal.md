@@ -2717,3 +2717,41 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
   - 状態から出る条件は、経路ごとに書かず 1 つの述語に置く。#152 は再テストだけを直したので、同じ Auto: OFF から fallback に入る残りの経路が緩いまま残った（rules.md に追記）。
   - CI は `from 'vscode'` を import するテストを走らせない。`test:mvp` の unit lane の出力に `#158` の行が 0 件で、同じファイルを shim 付きの直接 mocha で回すと走った（rules.md に追記）。
   - ミューテーションのスクリプトは、ファイルの改行コードを確かめてから書く。このリポジトリのソースは CRLF で、複数行のパターンが 3 個とも 0 件一致になり、「検出した」の数に入っていなかった（最初の実行で `pattern matched 0 times`）。改行を揃えて回し直した。
+
+## 2026-12-12 — #165 `apt-get update` の失敗が xvfb のインストールを止めていた（v3.2.23 の公開が 1 回落ちた）
+
+**Issue**: #165
+**PR**: #168（ブランチ `ci/165-tolerate-apt-source-failure`。PR #162 のブランチ `ci/160-run-extension-host-lane`（`7df6dd4`）から積んだ）
+**コミット**: `34b27ff`（修正）。この記録は同じ PR の docs(memory) コミット
+**分担**: 調査、実装、テスト、PR は Claude Code（Sonnet 5.5）。採点は独立した検証役（rubric-verifier）。
+
+- 症状: v3.2.23 の公開ワークフロー（run 48794543242 の 1 回目）が、ビルドが始まる前の `Install Linux test dependencies` で落ちた。`apt-get update` が exit 100 で、`packages.microsoft.com/ubuntu/26.04/prod` の InRelease が 403（"no longer signed"）だった。`gh run rerun --failed` で再実行したら、リポジトリが応答を戻していて通った。
+- 根本原因: ステップが `sudo apt-get update && sudo apt-get install -y xvfb` の 1 本の連鎖だった。`&&` は update が失敗するとインストールを飛ばす。xvfb は Ubuntu のアーカイブにあり、落ちたのは使っていない Microsoft のリポジトリなのに、リリースを通すかどうかをそのリポジトリが決めていた。再実行は次の障害に対して何も直さない。同じ連鎖が `ci.yml`（#162 で 2 ジョブ）と `publish-vscode.yml` に 1 つずつコピーされていた。
+- 修正:
+  - `scripts/ci/install-linux-test-dependencies.mjs`（新規、node 組み込みだけ）。`apt-get update` が失敗したら `::warning::` を出し、runner にある索引のまま続ける。`apt-get install -y xvfb` が関門で、その終了コードがステップの終了コード。update も落ちていたときは、install の失敗メッセージに「索引が古い可能性」を添える。
+  - 3 か所（`ci.yml` の 2 ジョブ、`publish-vscode.yml` の build）が、インラインの連鎖をやめてこのスクリプトを呼ぶ。コピーがずれない。
+  - `src/test/installLinuxTestDependencies.test.ts`（新規 5 件）: 両方成功は無言。update 失敗は警告で install は走り、終了コードは 0。install 失敗はその終了コードで落ちる（100 と 7 を区別）。runner は `sudo apt-get …` を stdio 継承で呼ぶ。status が null や sudo 不在は 1 にして理由を出す。
+  - `releaseWorkflowPolicy.test.ts` に 2 件: `xvfb-run` を使うジョブごとに、最初の使用の前にこのスクリプトで入れる（#162 の後は 3 ジョブ）。ワークフローが apt を直接実行しない。既存の規則（`timeout-minutes`、SHA 固定の `uses:`、`persist-credentials: false`、`permissions: contents: read`）は触っていない。
+  - `CLAUDE.md` の Release Pipeline に 1 項目。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| fail-before（ワークフローのポリシー） | 3 か所を元のインライン連鎖に戻したコピーで、新しいポリシーテスト 2 件が落ちる。assert が最初の違反で止まるので、各メッセージは最初のジョブ（`ci.yml` の `test`）だけを名指す。戻さなければ 14 件（ポリシー 9、スクリプト 5）が通る。コミットメッセージの「3 件」は誤りで、実測は 2 件 |
+| fail-before（スクリプト） | 「update が落ちたら止まる」（`&&` の動き）に戻すと「update 失敗は警告」のテストが、install の失敗を 0 にすると「install 失敗は落とす」のテストが落ちる |
+| 実際の経路 | `PATH` を node のディレクトリだけにして実行: exit 1、`::warning` と `::error`、`spawnSync sudo ENOENT` の理由、スタックトレースなし |
+| `npm run test:mvp` | exit 0（lint、unit 並列 1661 passing / 5 pending、直列 90 passing、isolation OK、smoke 4 passing）。最初の実行は、別ブランチの `out/` が残って 1 件落ちた（下の Learning） |
+| 独立した検証役（rubric-verifier、13 項目） | 全部合格（範囲と積み方、3 か所の呼び出し、既存規則に触れていない、対象テスト、2 種類の fail-before、sudo なしの実行、スクリプトの安全性、lint と unit、CLAUDE.md、リリース副作用なし、実行系の後始末）。C5 の「全ジョブを名指す」は assert が最初の違反で止まるため部分的、C11 の根拠は誤計測だった（下の Learning）が、結論は全ファイル LF で正しい |
+
+- 残るリスク:
+  - 本物の失敗する `apt-get update` はホストのランナーでは起こせない。経路は、差し込んだランナーのユニットテストと、sudo なしのローカル実行で確かめた。実際に通るのは次のソース障害のとき。
+  - 壊れたソースが xvfb の索引まで壊していれば、install が落ちてステップも落ちる。意図どおり（関門は install）。エラーに「索引が古い可能性」を出す。
+  - 警告はジョブのログにしか出ない。壊れたソースを知らせる仕組みは作っていない。
+  - #162 に積んでいる。#162 がマージされるまで main には向けられない。マージ後に base を main に付け替える。
+- 範囲外: ランナーイメージの apt ソースの修正、xvfb 以外のパッケージ、#162 のマージ。
+- Learning:
+  - `A && B` は、A の失敗理由が B と無関係でも B を飛ばす。ゲートにしたいのは実際に必要な B で、A は準備に過ぎない。CI の準備の工程は、準備の失敗を警告にして、必要なものが入ったかで判定する。
+  - 外部の一時障害で落ちたジョブは、再実行で通っても原因が残る。再実行したら、同じ連鎖が他のワークフローにないかを探して、設計の穴として直す（v3.2.23 は `gh run rerun --failed` で凌いだ）。
+  - 既存の規則を 2 つ破って、時間を無駄にした。(1) rules.md の「ブランチを切り替えたら `rm -rf out`」（#108、#153）。#166 のブランチでビルドした `hostIdentityLeak.test.js` が残り、`test:mvp` が `ERR_MODULE_NOT_FOUND` で 1 回落ちた。`out/` を消して再実行したら exit 0。(2) rules.md の「Git Bash の `grep -c $'\r$'` は CR を数えられない」（#85）。このセッションで「CRLF を保った」と数えたのも、rubric の C11 に書いた数え方も同じ `grep` で、検証役は手順どおりに全ファイル LF の変更を「全 6 ファイル CRLF」と報告した。node で数え直したら、index も作業ツリーも全 LF（`git ls-files --eol` は `i/lf w/lf`、`core.autocrlf=false`）。rubric の Verify に `grep` での改行の数え方を書かない。
+  - 自分の数字は、報告の前に測り直す。PR とコミットメッセージに「3 件落ちる」と書いたが、実測は 2 件（ポリシーのテストが 2 本で、各 assert は最初の違反で止まる）。PR の本文は直した。コミットメッセージは push 済みなので、この記録で訂正する。
