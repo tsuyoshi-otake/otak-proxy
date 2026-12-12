@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { redactHostIdentity } from './redact-host-identity.mjs';
 
 const repoRoot = process.cwd();
 const evidenceRoot = process.env.OTAK_PROXY_ASSURANCE_EVIDENCE_DIR ?? path.join(
@@ -82,7 +83,9 @@ async function writeAtomically(fileName, value) {
   await fs.mkdir(evidenceRoot, { recursive: true });
   const destination = path.join(evidenceRoot, fileName);
   const temporary = `${destination}.${process.pid}.tmp`;
-  await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  // The evidence is committed: the host name and every absolute path in the
+  // recorded commands are replaced by a placeholder on the way to disk (#166).
+  await fs.writeFile(temporary, redactHostIdentity(`${JSON.stringify(value, null, 2)}\n`), 'utf8');
   await fs.rename(temporary, destination);
 }
 

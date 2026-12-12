@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { redactHostIdentity } from './redact-host-identity.mjs';
 
 const repoRoot = process.cwd();
 const evidenceRoot = process.env.OTAK_PROXY_ASSURANCE_EVIDENCE_DIR ?? path.join(
@@ -240,8 +241,10 @@ const report = {
   })),
   mutants: results
 };
+// The evidence is committed: the mocha command line and the output tails name
+// the checkout, so they pass through the host-identity redaction (#166).
 await fs.mkdir(evidenceRoot, { recursive: true });
-await fs.writeFile(path.join(evidenceRoot, 'mutation.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+await fs.writeFile(path.join(evidenceRoot, 'mutation.json'), redactHostIdentity(`${JSON.stringify(report, null, 2)}\n`), 'utf8');
 const markdown = [
   '# Mutation Result',
   '',
@@ -257,7 +260,7 @@ const markdown = [
   '| --- | --- | --- | --- | --- | --- |',
   ...results.map(result => `| ${result.id} | ${result.operator} | ${result.status} | ${result.source} | ${result.tests.join(', ')} | ${result.equivalence ?? 'None; behavior differs for a reachable input.'} |`)
 ].join('\n');
-await fs.writeFile(path.join(evidenceRoot, 'mutation.md'), `${markdown}\n`, 'utf8');
+await fs.writeFile(path.join(evidenceRoot, 'mutation.md'), redactHostIdentity(`${markdown}\n`), 'utf8');
 console.log(`mutation-score=${adjustedMutationScore.toFixed(2)} killed=${killed.length} survived=${survived.length} equivalent=${equivalent.length}`);
 if (survived.length > 0 || timeouts.length > 0 || noCoverage.length > 0 || compileErrors.length > 0 || invalid.length > 0 || adjustedMutationScore < 100) {
   process.exitCode = 1;
