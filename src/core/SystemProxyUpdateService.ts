@@ -269,6 +269,18 @@ export class SystemProxyUpdateService {
         }
 
         if (state.usingFallbackProxy) {
+            // A PAC/WPAD/GNOME auto-config this extension cannot resolve is named,
+            // so the notice says what the manual fallback stands in for.
+            if (state.lastDetectionCapability === 'unsupported') {
+                this.context.userNotifier.showSuccess(
+                    'fallback.ignoringAutoConfig',
+                    {
+                        kind: unsupportedAutoConfigKindLabel(state.lastDetectionKind),
+                        url: this.context.sanitizer.maskPassword(state.autoProxyUrl!)
+                    }
+                );
+                return;
+            }
             this.context.userNotifier.showSuccess(
                 'fallback.usingManualProxy',
                 { url: this.context.sanitizer.maskPassword(state.autoProxyUrl!) }

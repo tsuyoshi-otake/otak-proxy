@@ -383,31 +383,37 @@ suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
         manualProxyUrl: fallback,
         usingFallbackProxy: false
     });
+    /** The notices that announce a fallback taking over. The PAC one names what was ignored (#65). */
+    const fallbackNotices = (window: ReturnType<typeof harness>) =>
+        window.notices.filter(key => key === 'fallback.usingManualProxy' || key === 'fallback.ignoringAutoConfig');
     const assertOffWithNothingEnabled = (window: ReturnType<typeof harness>) => {
         assert.strictEqual(window.state().autoModeOff, true, 'Auto: OFF is not left');
         assert.strictEqual(window.state().usingFallbackProxy, false);
         assert.strictEqual(window.state().fallbackProxyUrl, undefined);
         assert.notStrictEqual(window.state().autoProxyUrl, fallback);
         assert.deepStrictEqual(enables(window.applies), [], 'nothing is enabled under Auto: OFF');
-        assert.ok(!window.notices.includes('fallback.usingManualProxy'), 'the fallback is not announced');
+        assert.deepStrictEqual(fallbackNotices(window), [], 'the fallback is not announced');
     };
-    const assertOnFallback = (window: ReturnType<typeof harness>) => {
+    const assertOnFallback = (window: ReturnType<typeof harness>, announcedBy: string) => {
         assertNoEnableUnderAutoOff(window.applies);
         assert.deepStrictEqual(enables(window.applies).map(apply => apply.url), [fallback]);
         assert.strictEqual(window.state().autoModeOff, false);
         assert.strictEqual(window.state().autoProxyUrl, fallback);
         assert.strictEqual(window.state().usingFallbackProxy, true);
         assert.strictEqual(window.state().fallbackProxyUrl, fallback);
-        assert.deepStrictEqual(window.notices.filter(key => key === 'fallback.usingManualProxy'), ['fallback.usingManualProxy']);
+        assert.deepStrictEqual(fallbackNotices(window), [announcedBy], 'the fallback is announced once, by the notice for this path');
     };
 
-    const paths: Array<[string, (window: ReturnType<typeof harness>) => Promise<void>]> = [
-        ['startup without a system proxy', window => window.startup()],
-        ['startup with an unsupported PAC', window => window.startup(pacDetection)],
-        ['the monitor reporting the system proxy gone', window => window.systemProxyGone()]
+    // Every path ends in the same state; they differ in what the user is told:
+    // an unsupported PAC/WPAD is named in the notice, the other two paths say
+    // the system proxy is gone.
+    const paths: Array<[string, string, (window: ReturnType<typeof harness>) => Promise<void>]> = [
+        ['startup without a system proxy', 'fallback.usingManualProxy', window => window.startup()],
+        ['startup with an unsupported PAC', 'fallback.ignoringAutoConfig', window => window.startup(pacDetection)],
+        ['the monitor reporting the system proxy gone', 'fallback.usingManualProxy', window => window.systemProxyGone()]
     ];
 
-    for (const [pathName, run] of paths) {
+    for (const [pathName, announcedBy, run] of paths) {
         suite(pathName, () => {
             test('from Auto: OFF, a DNS failure proves nothing: Auto stays OFF and nothing is written to any target (#158)', async () => {
                 const window = harness(offAfterSystemProxy());
@@ -436,7 +442,7 @@ suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
                 await run(window);
 
                 assert.deepStrictEqual(window.tested, [fallback]);
-                assertOnFallback(window);
+                assertOnFallback(window, announcedBy);
             });
 
             test('outside Auto: OFF, a DNS failure still lets the fallback take over (#67)', async () => {
@@ -446,7 +452,7 @@ suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
                 await run(window);
 
                 assert.deepStrictEqual(window.tested, [fallback]);
-                assertOnFallback(window);
+                assertOnFallback(window, announcedBy);
             });
 
             test('a toggle during the test wins: the fallback that answered is not applied', async () => {
@@ -459,7 +465,7 @@ suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
                 assert.strictEqual(window.state().mode, ProxyMode.Off);
                 assert.strictEqual(window.state().usingFallbackProxy, false);
                 assert.deepStrictEqual(enables(window.applies), []);
-                assert.ok(!window.notices.includes('fallback.usingManualProxy'));
+                assert.deepStrictEqual(fallbackNotices(window), []);
             });
         });
     }

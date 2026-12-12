@@ -115,6 +115,21 @@ function npmConfigListStdout(values: Record<string, string>): { stdout: string; 
     return { stdout: `${JSON.stringify(values)}\n`, stderr: '' };
 }
 
+/**
+ * Diagnostics only read, so every issue is `readOnly`. Two issues are
+ * `unsupported` by design: the legacy `https.proxy` Git key, and the note that
+ * Windows diagnostics are unavailable, which every host other than local
+ * Windows reports (a Linux CI runner among them).
+ */
+const UNSUPPORTED_BY_DESIGN = ['git.legacyHttpsProxy', 'windows.diagnostics.unavailable'];
+
+function assertIssuesAreReadOnly(issues: ProxyIssue[]): void {
+    const unexpected = issues
+        .filter(issue => issue.capability !== (UNSUPPORTED_BY_DESIGN.includes(issue.id) ? 'unsupported' : 'readOnly'))
+        .map(issue => `${issue.id}: ${issue.capability}`);
+    assert.deepStrictEqual(unexpected, [], 'every issue is read-only except those unsupported by design');
+}
+
 suite('v3 Phase 1 diagnostics foundation', () => {
     test('redacts URL, header, base64, npm token, stderr, and control-character secret forms', () => {
         const redactor = new ProxySecretRedactor();
@@ -545,9 +560,7 @@ suite('v3 Phase 1 diagnostics foundation', () => {
             assert.ok(issueIds.has('npm.managedProxyResidual'));
             assert.ok(issueIds.has('vscode.managedProxyResidual'));
             assert.strictEqual(report.highestPriorityCategory, 'applyFailed');
-            assert.ok(report.issues.every(issue =>
-                issue.id === 'git.legacyHttpsProxy' ? issue.capability === 'unsupported' : issue.capability === 'readOnly'
-            ));
+            assertIssuesAreReadOnly(report.issues);
         } finally {
             restoreConfig();
         }
@@ -658,9 +671,7 @@ suite('v3 Phase 1 diagnostics foundation', () => {
             assert.ok(issueIds.has('npm.managedProxyMismatch'));
             assert.ok(issueIds.has('vscode.managedProxyMismatch'));
             assert.strictEqual(report.highestPriorityCategory, 'applyFailed');
-            assert.ok(report.issues.every(issue =>
-                issue.id === 'git.legacyHttpsProxy' ? issue.capability === 'unsupported' : issue.capability === 'readOnly'
-            ));
+            assertIssuesAreReadOnly(report.issues);
         } finally {
             restoreConfig();
         }

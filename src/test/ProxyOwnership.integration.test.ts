@@ -40,8 +40,9 @@ class FakeGitManager {
     }
 
     async setProxy(url: string) {
+        // Like GitConfigManager.setProxy: http.proxy is Git's only routing key,
+        // and https.proxy is never written.
         this.values['http.proxy'] = url;
-        this.values['https.proxy'] = url;
         return { success: true };
     }
     async unsetProxy() { return this.unsetProxyKeys(['http.proxy', 'https.proxy']); }
@@ -288,8 +289,6 @@ suite('Ownership-safe proxy disable integration', () => {
             const applier = createApplier(targets, harness.store, notifier);
             assert.strictEqual((await applier.applyProxyDetailed('http://proxy.example.com:8080', true, { silent: true })).success, true);
 
-            // The fake also fills the legacy https.proxy key, which otak-proxy no longer records.
-            targets.git.values['https.proxy'] = null;
             harness.secrets.clear();
             const disabled = await applier.disableProxyDetailed();
 
@@ -561,7 +560,7 @@ suite('Ownership-safe proxy disable integration', () => {
         assert.deepStrictEqual(targets.git.unsetCalls, []);
     });
 
-    test('recovers idempotently after an interrupted multi-key cleanup', async () => {
+    test('recovers idempotently after an interrupted Git cleanup', async () => {
         const targets = createTargets();
         const applier = createApplier(targets, createOwnershipStore());
         const proxyUrl = 'http://proxy.example:8080';
@@ -581,16 +580,14 @@ suite('Ownership-safe proxy disable integration', () => {
         const interrupted = await applier.disableProxyDetailed({ silent: true });
         assert.strictEqual(interrupted.success, false);
         assert.strictEqual(targets.git.values['http.proxy'], null);
-        assert.strictEqual(targets.git.values['https.proxy'], proxyUrl);
 
+        // The value is already gone and only http.proxy is owned, so the retry
+        // has nothing left to unset and settles the stale ownership record.
         const recovered = await applier.disableProxyDetailed({ silent: true });
         assert.strictEqual(recovered.success, true);
         assert.strictEqual(recovered.results.gitOutcome, 'cleared');
         assert.strictEqual(targets.git.values['https.proxy'], null);
-        assert.deepStrictEqual(targets.git.unsetCalls, [
-            ['http.proxy', 'https.proxy'],
-            ['https.proxy']
-        ]);
+        assert.deepStrictEqual(targets.git.unsetCalls, [['http.proxy']]);
     });
 
     test('clears only the owned Git multi-value and leaves the external value', async () => {
@@ -605,7 +602,7 @@ suite('Ownership-safe proxy disable integration', () => {
         const result = await applier.disableProxyDetailed({ silent: true });
 
         assert.strictEqual(result.success, true);
-        assert.deepStrictEqual(targets.git.unsetCalls, [['http.proxy', 'https.proxy']]);
+        assert.deepStrictEqual(targets.git.unsetCalls, [['http.proxy']]);
         assert.deepStrictEqual(targets.git.values['http.proxy'], externalUrl);
         assert.strictEqual(targets.git.values['https.proxy'], null);
         assert.strictEqual(result.results.gitOutcome, 'preservedExternal');
@@ -631,8 +628,10 @@ suite('Ownership-safe proxy disable integration', () => {
         assert.strictEqual(targets.git.values['http.proxy'], externalUrl);
         assert.strictEqual(targets.git.values['https.proxy'], externalUrl);
         assert.ok(targets.git.unsetCalls.length >= 1);
+        // Only http.proxy is owned, so only its value is expected; an https.proxy
+        // an external writer set is never claimed.
         assert.ok(targets.git.expectedValueCalls.some(expected =>
-            expected?.['http.proxy'] === ownedUrl && expected?.['https.proxy'] === ownedUrl
+            expected?.['http.proxy'] === ownedUrl && !('https.proxy' in expected)
         ));
         assert.strictEqual(result.results.gitOutcome, 'preservedExternal');
     });
