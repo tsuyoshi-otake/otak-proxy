@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { redactHostIdentity } from './redact-host-identity.mjs';
 
 const repoRoot = process.cwd();
 const specRoot = path.join(repoRoot, '.kiro', 'specs', 'domain-verification-assurance');
@@ -258,7 +259,9 @@ const report = {
   releaseGaps: rows.filter(row => row.status !== 'verified').map(row => ({ id: row.id, status: row.status, gap: row.gap ?? row.summary }))
 };
 await fs.mkdir(evidenceRoot, { recursive: true });
-await fs.writeFile(path.join(evidenceRoot, 'traceability.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+// Nothing in the report names this machine today; it goes through the same gate as every
+// other file written into the evidence directory so that stays true if that changes (#166).
+await fs.writeFile(path.join(evidenceRoot, 'traceability.json'), redactHostIdentity(`${JSON.stringify(report, null, 2)}\n`), 'utf8');
 const markdown = [
   '# 要件・検証対応表',
   '',
@@ -280,6 +283,6 @@ const markdown = [
   '',
   ...(integrityProblems.length === 0 ? ['- 参照先不存在、重複要件ID、孤立stable test ID、証跡欠落は検出されなかった。'] : integrityProblems.map(problem => `- ${problem}`))
 ].join('\n');
-await fs.writeFile(path.join(evidenceRoot, 'traceability.md'), `${markdown}\n`, 'utf8');
+await fs.writeFile(path.join(evidenceRoot, 'traceability.md'), redactHostIdentity(`${markdown}\n`), 'utf8');
 console.log(`traceability requirements=${rows.length} integrity-problems=${integrityProblems.length} verified=${statusCounts.verified} partial=${statusCounts.partial} unverified=${statusCounts.unverified}`);
 if (integrityProblems.length > 0) process.exitCode = 1;

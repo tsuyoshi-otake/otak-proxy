@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { redactHostIdentity } from './redact-host-identity.mjs';
 
 const repoRoot = process.cwd();
 const suiteName = process.argv[2];
@@ -73,6 +74,7 @@ const commandRecord = {
 };
 const recordPath = path.join(evidenceRoot, `command-${suiteName}.json`);
 const temporaryPath = `${recordPath}.${process.pid}.tmp`;
-await fs.writeFile(temporaryPath, `${JSON.stringify(commandRecord, null, 2)}\n`, 'utf8');
+// The evidence is committed: the host name is replaced by a placeholder on the way to disk (#166).
+await fs.writeFile(temporaryPath, redactHostIdentity(`${JSON.stringify(commandRecord, null, 2)}\n`), 'utf8');
 await fs.rename(temporaryPath, recordPath);
 process.exit(child.status ?? 1);
