@@ -2718,6 +2718,61 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
   - CI は `from 'vscode'` を import するテストを走らせない。`test:mvp` の unit lane の出力に `#158` の行が 0 件で、同じファイルを shim 付きの直接 mocha で回すと走った（rules.md に追記）。
   - ミューテーションのスクリプトは、ファイルの改行コードを確かめてから書く。このリポジトリのソースは CRLF で、複数行のパターンが 3 個とも 0 件一致になり、「検出した」の数に入っていなかった（最初の実行で `pattern matched 0 times`）。改行を揃えて回し直した。
 
+## 2026-12-11 — v3.2.23 リリース（#158 の Auto: OFF の fallback の修正を公開）
+
+**Issue**: #158
+**PR**: #159（#158、merge `773c398`）、#161（版上げ、merge `af22e89`）
+**タグ**: `v3.2.23`（annotated、`Release v3.2.23`、`af22e89` に打った）
+
+Auto: OFF から手動 fallback に入るのは、接続テストで応答が証明されたときだけにする修正（#158）を公開した。リリースコミットは `CHANGELOG.md` / `package.json` / `package-lock.json` の 3 ファイルだけ（merge コミットと first parent の差分で確かめた）。
+
+### リリース前チェックの結果（CLAUDE.md の MUST）
+
+| 観点 | 結果 | 対応 |
+| --- | --- | --- |
+| tracked files の個人情報らしき文字列 | v3.2.22..HEAD の追加行に新しい一致はない。既存の一致が 2 種類ある。(1) `.kiro/specs/domain-verification-assurance/` の `design.md` と evidence（`tla.md`、`tla/TLC-*.log`）にあるローカルパス `C:\Users\<account>\…`（汎用のアカウント名）。(2) `CHANGELOG.md` と `src/sync/FileWatcher.ts` にある、#24 を説明する 8.3 短縮名の例（`C:\Users\<account>` の 8.3 短縮形） | どちらも今回の差分ではなく、アカウント名も汎用なのでリリースは止めず、ここに記録した。VSIX に入るのは (2) だけ。(1) の evidence は `runs/latest` の生成物で、assurance のテストが読むかは調べていない。消すなら生成側の直しとセットで別に扱う（未対応） |
+| コミット履歴の author / committer | v3.2.22..v3.2.23 は既存の `tsuyoshi-otake` と GitHub の merge コミットだけ。新しい ID はない | 書き換えない（2026-10-03 の決定） |
+| 公開設定・タグ・リリース | PUBLIC。タグと GitHub Release の最新は v3.2.22 だった | v3.2.23 も VSIX 付きで作った |
+| LICENSE | MIT の `LICENSE` あり（GitHub の license API も MIT と判定） | — |
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| ローカル（版上げのブランチ、`npm ci` から） | `npm run lint`（lint:unicode 675 files / 7 binary / 0 missing）、`npm run test:unit:parallel`（並列レーン 1640 passing / 6 pending、直列レーン 90 passing）、`npm run test:smoke`（4 passing）、`npm run lint:unicode:dist`（358 files、0 件）、`npm run package:vsix`（174 files、731.03 KB）が全部 exit 0 |
+| CI | #161（run 48793460548）pass。main の push（run 48794205075、`af22e89`）も pass |
+| publish workflow（run 48794543242） | attempt 1 は build が 13:42:40Z に失敗（下の「公開の失敗と再実行」）。`gh run rerun --failed` の attempt 2 は 4 job とも success（build 13:44:03〜13:45:43、Marketplace の publish 13:45:45〜13:45:58、Open VSX の publish 13:45:45〜13:46:04） |
+| Open VSX API | 13:48:07Z に 3.2.23（登録時刻は 13:46:01Z）。API が返す保管済みパッケージの sha256 が、publish の artifact と一致 |
+| VS Marketplace API | 13:52:41Z に 3.2.23（`lastUpdated` は 13:52:11Z） |
+| 配信される README | 両方とも 42,577 bytes。リポジトリの README との差は、vsce が書き換えた LICENSE のリンク 2 か所（10 行目と 404 行目）だけ |
+| VSIX（publish の artifact）の中身 | 174 ファイル、中の package.json は 3.2.23。`.kiro` / `.claude` / `src` / `node_modules` / `.github` / `.map` / `.ts` は入っていない。メール様の文字列は、認証情報付き URL の例にあるダミーのホスト 2 種（`@proxy.com`、`@registry.example.com`）だけ、ローカルパスは 8.3 短縮名の例 2 か所（`changelog.md`、`out/sync/FileWatcher.js`）、勤務先ドメイン・UUID・トークン様は 0 件 |
+| GitHub Release | v3.2.23（Latest、draft / prerelease ではない、13:53:26Z）。`otak-proxy-3.2.23.vsix`（748,576 bytes）は publish の artifact そのもので、GitHub の digest は sha256 `c89a10017a77babe2e5385942ee2c048e42682ba2bdd19749f386f253256ca60` |
+
+- 公開の遅延: workflow の publish job の完了から、Open VSX 約 2 分、Marketplace 約 7 分（30 秒ごとに確認）。
+
+### 公開の失敗と再実行
+
+- publish workflow の attempt 1 は、build job の `Install Linux test dependencies`（`sudo apt-get update && sudo apt-get install -y xvfb`）で落ちた。runner に入っている `packages.microsoft.com` が 403 を返し（`The repository ... is no longer signed`）、`apt-get update` が exit 100 で終わった。それ以降の step と 2 つの publish job は skipped で、何も公開されていない。
+- 外部の一時的な失敗と判断した根拠: 同じ commit の main の CI（13:39:38Z 開始）が同じ step を通っていた。workflow のファイルは v3.2.22 から変わっていない。失敗の行がリポジトリのコードに関係しない外部の apt source だった。
+- `gh run rerun 48794543242 --failed` で、失敗した job だけを同じタグ・同じ commit のまま再実行した（タグは動かしていない）。attempt 2 は成功した。
+- rules.md の「公開前に止まったなら次の patch 版で出す」は、コミットの中身が原因の失敗（v3.2.12、npm の版差）で作った規則だった。再実行を決めるときにこの規則を引かず、読んだのは再実行を始めた後だった。結果は規則の趣旨（タグを動かさない、公開物はタグの commit の中身そのもの）と同じだが、文面とは違う手を先に打った。外部の一時的な失敗で、publish の job がまだ 1 つも動いていないときだけ再実行してよい、と規則に書き足した（レビューで確認してほしい）。
+
+### 残るリスク / 範囲外
+
+- 実際のネットワーク（Wi-Fi の切り替え、VPN、スリープ復帰）では試していない（#158 の記録のまま。127.0.0.1 の socket で再現した）。
+- CI と publish の `apt-get update` は、無関係な外部 source（今回は `packages.microsoft.com`）の失敗でも job 全体を落とす。同じ行が `ci.yml` と `publish-vscode.yml` にある。直すなら、`apt-get update` の失敗を警告にして、`apt-get install -y xvfb` に判定を任せる形を 2 つの workflow に入れ、`releaseWorkflowPolicy.test.ts` を合わせる。未対応。#160 のブランチが `ci.yml` を変えているので、重ならない形で扱う。
+- `C:\c\Users\<account>\…` に、2026-10〜11 の日付の他セッションのファイルが前からある（18 ファイル、2026-10-18〜11-24、`codex-work-a2`、`issue454-probe` など。自分が作った 1 ファイルを消した後の数）。下の `MSYS_NO_PATHCONV` と同じ形の事故で作られた可能性が高いが、確かめていない。触っていない。消すかはユーザーの判断。
+- Off から Auto へのトグル、#67、#97、PAC/WPAD の起動時と途中の非対称は、#158 の記録の「範囲外（ユーザーの判断待ち）」のまま。
+
+### Learning
+
+- 公開 workflow が落ちたら、まず `gh run view <run-id> --log-failed` で失敗の行を読み、job 一覧で publish の job が動いたかを確かめる（今回は build の apt で落ち、publish の 2 job は skipped だった）。再実行や次の patch 版に進む前に、rules.md の「リリース」の節を読み直す。
+- `MSYS_NO_PATHCONV=1` を `export` したシェルで、ネイティブの Windows プログラム（`gh.exe`）に `$HOME/...` を渡すと、変換されず `C:\c\Users\<account>\...` に書かれた（`gh run download -D`）。自分で作った 1 ファイルだけを、中身を確かめてから消し、`cygpath -m` の形で取り直した（rules.md に追記）。
+- `~/tmp` の新しい clone には git の identity がない。`git commit` が `Author identity unknown` で止まったら、共有のチェックアウトの `user.name` / `user.email` を、その clone の repo-local に設定する（rules.md に追記）。
+- 前の 2 件（#158 と v3.2.22）の記録の「smoke 90 + 4」は、90 が `test:unit:parallel` の直列レーン（`scripts/run-unit-tests.mjs` の `serialBasenames`）で、smoke は 4 件。unit は並列レーンと直列レーン、smoke は別。
+- Open VSX は `files.sha256` で、保管しているパッケージの sha256 を返す。publish の artifact の sha256 と比べると、レジストリの中身が artifact そのものかを確かめられる（v3.2.23 で一致。rules.md に追記）。
+- `run_in_background` のコマンドの中で `&` を付けて起動した見張りは、外側のコマンドが終わった後も動いた（約 7 分、15 回）が、終了の通知は来ない。通知が要る待機は、ログの最終行を待つ別の background コマンドにする。
+
 ## 2026-12-12 — #166 追跡している証拠ファイルが、生成した PC を名指ししていた（チェックアウトの絶対パス、temp、ユーザーのフォルダ、ホスト名）
 
 **Issue**: #166
@@ -2850,3 +2905,36 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
   - 外部の一時障害で落ちたジョブは、再実行で通っても原因が残る。再実行したら、同じ連鎖が他のワークフローにないかを探して、設計の穴として直す（v3.2.23 は `gh run rerun --failed` で凌いだ）。
   - 既存の規則を 2 つ破って、時間を無駄にした。(1) rules.md の「ブランチを切り替えたら `rm -rf out`」（#108、#153）。#166 のブランチでビルドした `hostIdentityLeak.test.js` が残り、`test:mvp` が `ERR_MODULE_NOT_FOUND` で 1 回落ちた。`out/` を消して再実行したら exit 0。(2) rules.md の「Git Bash の `grep -c $'\r$'` は CR を数えられない」（#85）。このセッションで「CRLF を保った」と数えたのも、rubric の C11 に書いた数え方も同じ `grep` で、検証役は手順どおりに全ファイル LF の変更を「全 6 ファイル CRLF」と報告した。node で数え直したら、index も作業ツリーも全 LF（`git ls-files --eol` は `i/lf w/lf`、`core.autocrlf=false`）。rubric の Verify に `grep` での改行の数え方を書かない。
   - 自分の数字は、報告の前に測り直す。PR とコミットメッセージに「3 件落ちる」と書いたが、実測は 2 件（ポリシーのテストが 2 本で、各 assert は最初の違反で止まる）。PR の本文は直した。コミットメッセージは push 済みなので、この記録で訂正する。
+
+## 2026-12-12 — #167・#162・#168・#164 を推奨順にマージした（競合は記録ファイルの追記同士だけ）
+
+**Issue**: #165（#168 のマージで閉じた）、#166（#167 で閉じた）、#160（#162 で閉じた）
+**PR**: #167（`a43a88d`）、#162（`99d33ee`）、#168（`b7159f9`）、#164（この記録の PR）
+**分担**: 競合の解決、マージ、確認は Claude Code（Sonnet 5.5）。マージはユーザーの指示（「推奨順で 4 件マージ」）。
+
+- 経緯: #167・#168・#164 は、`journal.md` と `rules.md` の同じ場所（末尾と、リリース節の終わり）に追記していた。1 本が入ると、残りは追記同士で競合する。#168 は #162 のブランチに積んであった。
+- 手順:
+  1. #167、#162 の順にマージ。どちらも head を `gh pr merge --match-head-commit` で固定し、merge commit にした（このリポジトリの慣例）。#167 のブランチは消した。#162 のブランチは CI セッションのものなので残した。
+  2. #168 の base を `gh pr edit 168 --base main` で付け替えた。付け替えて初めて、#167 との競合が見えた（`MERGEABLE` → `CONFLICTING`）。
+  3. #168 と #164 に main を取り込んだ。競合は、base が空の hunk（両方が追記しただけ）だけだった。解決スクリプトは base が空でない hunk を拒否する。空のものは、先に書いた作業を前にして両方残した（#168 は main の追加のあとに自分の追加、#164 は自分の追加のあとに main の追加。どちらも日付の順になる）。
+  4. push して CI が緑になってからマージ（#168 は `Lint, test and package` と `Extension host tests` の両方）。マージしたあとのブランチは、自分のものだけ消した。
+- 例外の承認: #164 の `rules.md` は、build が外部要因で落ちて publish の job が 1 つも動いていないときだけ `gh run rerun --failed` を許す例外を足す。報告で「#164 のマージは、この例外の承認になる」と伝えたうえで、ユーザーが 4 本のマージを指示した。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| マージ前の予測 | #162・#164・#168 を #167 にマージした木（`git merge-tree --write-tree`）に、`hostIdentityLeak.test.ts` の 3 つの規則を当てた。3 本とも合格 |
+| ブランチ先端の走査 | 3 本とも 65 件。#167 が書き換える旧ファイルが原因で、マージ後の合否は分からない（上の予測が答え） |
+| 競合の解決後（#168） | 変更した 8 ファイルにプロファイルパスなし、`lint:unicode` 合格、競合マーカーなし |
+| #168 の CI（解決後の head `0744cca`） | `Lint, test and package` と `Extension host tests` が成功 |
+| main の CI（push） | #167 のマージ（`a43a88d`）は 126 秒、#162 のマージ（`99d33ee`）は 245 秒、#168 のマージ（`b7159f9`）は 114 秒で成功。#162 は #167 を取り込まずにマージしたので、2 回目が組み合わせの確認 |
+
+- 残るリスク:
+  - #167 への Codex の指摘 3 件は、修正が入っているが GitHub 上では resolve していない（画面の操作）。
+  - git の履歴には、#167 が消した旧パスが残る。履歴は書き換えていない。
+- 範囲外: リリース（タグは付けていない）、#162 のブランチの削除、履歴の書き換え。
+- Learning:
+  - 新しいガードが開いている他の PR を落とすかは、先端ではなく、ガード入りの ref にその PR をマージした木で調べる（rules.md に追記）。先端は、ガードが書き換えるファイルを持ったままなので、全部が落ちて見える。
+  - 新しい clone は、system の gitconfig の `core.autocrlf=true` で作業ツリーが CRLF になる。`\n` 前提の競合解決スクリプトが 0 件一致で止まった。`core.autocrlf false` にして作業ツリーを作り直してからやり直した（rules.md の clone の項に追記）。
+  - アプリの PR 状態のキャッシュは、実際の CI より遅れた（`Extension host tests` が完了したあとの読み取りでも pending 2）。マージの直前は、`gh pr view --json statusCheckRollup` を 1 回読んで、head の SHA と一緒に確かめた。
