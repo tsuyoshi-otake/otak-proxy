@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { redactHostIdentity } from './redact-host-identity.mjs';
 
 const repoRoot = process.cwd();
 const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'otak-proxy-c2-'));
@@ -71,7 +72,8 @@ try {
     conditions
   };
   await fs.mkdir(evidenceRoot, { recursive: true });
-  await fs.writeFile(path.join(evidenceRoot, 'c2.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+  // The evidence is committed: anything that names this machine is replaced on the way to disk (#166).
+  await fs.writeFile(path.join(evidenceRoot, 'c2.json'), redactHostIdentity(`${JSON.stringify(report, null, 2)}\n`), 'utf8');
   const markdown = [
     '# C2 Result',
     '',
@@ -83,7 +85,7 @@ try {
     '| --- | ---: | ---: | --- | --- |',
     ...conditions.map(condition => `| ${condition.id} | ${condition.trueCount} | ${condition.falseCount} | ${condition.feasible} | \`${condition.expression.replace(/`/gu, '\\`')}\` |`)
   ].join('\n');
-  await fs.writeFile(path.join(evidenceRoot, 'c2.md'), `${markdown}\n`, 'utf8');
+  await fs.writeFile(path.join(evidenceRoot, 'c2.md'), redactHostIdentity(`${markdown}\n`), 'utf8');
   console.log(`feasible-c2=${report.feasibleC2.toFixed(2)} (${feasibleCovered}/${feasibleConditions.length})`);
   if (report.feasibleC2 < 100) process.exitCode = 1;
 } finally {

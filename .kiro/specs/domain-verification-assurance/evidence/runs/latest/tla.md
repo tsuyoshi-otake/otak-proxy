@@ -1,6 +1,6 @@
 # TLC Result
 
-- TLC command: C:\Users\developer\AppData\Local\Programs\TLAplus\tlc.cmd
+- TLC command: <home>\AppData\Local\Programs\TLAplus\tlc.cmd
 - Exploration: breadth-first, workers=1, fp=0; each run uses its recorded fixed seed.
 - All expected outcomes passed: true
 

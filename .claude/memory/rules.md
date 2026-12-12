@@ -49,6 +49,10 @@
   実行ごとのディレクトリに向けて最後に消すので、`os.tmpdir()` に直接作って消さないテストも unit lane では漏れが
   見えない。mocha を直接動かすと残る（PR #114 の repository モードのテストが `otak-iuc-repo-*` を 2 個残した。
   `makeDir` で suite の `workDir` の下に移し、mocha を直接動かす前後で数が変わらないことを確かめた）。
+  同じ仕組みは、テストが `os.tmpdir()` の形を仮定していることも隠す。unit lane の temp は 2 区間以上で、Linux の
+  `/tmp` や `D:\` は 1 区間（`isRedactableRoot` が false）。新しいテストは、隔離の preload なし
+  （`scripts/unit-worker-isolation.cjs` を付けない）で `TEMP=D:\ TMP=D:\ TMPDIR=D:\` にして 1 回通してから push する。
+  #166 の P1 は、Codex が Linux の `/tmp` で動かすまで見えなかった（CI の unit lane も隔離するので観測できない）。
 - **mocha を直接叩くときは `GIT_CONFIG_GLOBAL` / `NPM_CONFIG_USERCONFIG` を自分で設定する。**
   分離を用意しているのは `scripts/run-unit-tests.mjs` と `.vscode-test.mjs` の側であって
   mocha ではない。`npx mocha ...` を直に実行すると `GitConfigManager.test.ts` の
@@ -465,6 +469,20 @@
   （付けないと 0 bytes になる、v3.2.13）。配信される README は、vsce が相対リンク（`LICENSE`）を
   GitHub の URL に書き換えた以外はリポジトリの README と同じになる。
 
+- **リリース前の「ローカルのユーザーパス」の確認は `src/test/hostIdentityLeak.test.ts` に任せる。`git grep` を手で書かない。**
+  追跡しているテキストファイル全部を走査し、残ってよい一致は同じファイルの `DELIBERATE`（1 件ずつ理由つき）だけ。
+  新しい一致が出たら、そのパスを消すか、理由を書いて `DELIBERATE` に足す。
+  証拠を書き出すスクリプトを増やすときは、書く直前の文字列を `scripts/assurance/redact-host-identity.mjs` の
+  `redactHostIdentity` に通す（チェックアウト、temp、ホーム、ホスト名が `<repo>` `<tmp>` `<home>` `<host>` になる）。
+  コミット済みのファイルだけを直しても、次の再生成で戻る（#166）。
+  パスの始まりと終わりを知っているのは、この module だけ（`JSON.stringify` が改行を `\n`、制御文字を `\uXXXX` と書いた
+  直後も始まり）。ガードは `findProfilePaths` / `findDrivePaths` を呼び、自前の正規表現を持たない（PR #167: 同じ
+  パターンを 2 か所に持った結果、行頭のパスを 2 か所とも取りこぼした）。ホスト名は、`"host"` フィールドを常に `<host>`
+  にし、自由文は `isIdentifyingHostname`（4 文字以上で、数字・`_`・`.`・`-` を含む）のときだけ探す（`unit` `true` `null`
+  のマシン名で、JSON のリテラルと check の id が壊れる）。
+  journal.md と rules.md もこのガードの対象。例に実在の形のプロファイルパスを書かず、言葉で書く。記録のコミットのあとにも
+  unit lane を回してから push する（#167 の記録のコミットは、書いた例が自分のガードに当たって CI で落ちた）。
+
 - **ワークフローに `apt-get` を直書きしない。`update && install` の連鎖は、使っていないリポジトリの失敗でインストールを飛ばす。**
   v3.2.23 の公開が、使っていない `packages.microsoft.com` の 403 で `apt-get update` が exit 100 になり、
   Ubuntu のアーカイブにある xvfb のインストールが `&&` で飛ばされて落ちた（run 48794543242 の 1 回目、#165）。
@@ -697,3 +715,10 @@
 - **VS Code の挙動を根拠にするときは、インストール済みバンドルのコードを `grep -o` で引用する。** 言い換えだけでは verifier が別の登録を見て食い違った（`http.proxy` の `scope:s?1:2`、PR #127）。
 
 - **タイミングで落ちるテストは、予算を広げる前に、どのタイマーが勝ったかとその仕組みを確かめる。** 「CI 機が止まった」と見て 200 ms から 1000 ms に広げたが、次の CI でも同じ無通信タイムアウトが勝った（PR #126、#127）。仕組みが分からないときは、テストを約束に絞り、分岐は fake で決定的に確かめる。
+
+- **Bash ツールの `grep -E` にバックスラッシュを書かない（半分に削られる）。** #166 の最初の走査は 14 ファイルしか拾わず、
+  本当は 26 あった（`tla.json` と、`..` で始まる相対パスの形を取りこぼした）。区切りは `[^[:alnum:]]{1,2}` のように
+  文字クラスで書くか、node のテストに任せる。件数は別のパターンでも数えて突き合わせる。
+
+- **GNU tar（Git Bash）は `C:\…` を `host:path` と読む（`tar: Cannot connect to C: resolve failed`）。** 一時的なアーカイブは
+  `-f -` で stdin から渡すか、`--force-local` を付ける（#167 の検証スクリプトで踏んだ）。

@@ -18,18 +18,18 @@
   ],
   "command": [
     "C:\\Program Files\\nodejs\\node.exe",
-    "C:\\Codes\\tsuyoshi-otake\\otak-proxy\\node_modules\\mocha\\bin\\mocha.js",
+    "<repo>\\node_modules\\mocha\\bin\\mocha.js",
     "--ui",
     "tdd",
     "--require",
-    "C:\\Codes\\tsuyoshi-otake\\otak-proxy\\scripts\\vscode-shim.cjs",
+    "<repo>\\scripts\\vscode-shim.cjs",
     "--exit",
     "--timeout",
     "60000",
-    "C:\\Codes\\tsuyoshi-otake\\otak-proxy\\out\\test\\assurance\\DomainOracle.examples.test.js",
-    "C:\\Codes\\tsuyoshi-otake\\otak-proxy\\out\\test\\assurance\\DomainOracle.property.test.js",
-    "C:\\Codes\\tsuyoshi-otake\\otak-proxy\\out\\test\\assurance\\ExternalBoundary.contract.test.js",
-    "C:\\Codes\\tsuyoshi-otake\\otak-proxy\\out\\test\\assurance\\FailureInjection.integration.test.js"
+    "<repo>\\out\\test\\assurance\\DomainOracle.examples.test.js",
+    "<repo>\\out\\test\\assurance\\DomainOracle.property.test.js",
+    "<repo>\\out\\test\\assurance\\ExternalBoundary.contract.test.js",
+    "<repo>\\out\\test\\assurance\\FailureInjection.integration.test.js"
   ],
   "totalMutants": 12,
   "classificationCounts": {

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { redactHostIdentity } from './redact-host-identity.mjs';
 
 const repoRoot = process.cwd();
 const specRoot = path.join(repoRoot, '.kiro', 'specs', 'domain-verification-assurance');
@@ -84,7 +85,8 @@ async function writeAtomically(fileName, value) {
   await fs.mkdir(evidenceRoot, { recursive: true });
   const destination = path.join(evidenceRoot, fileName);
   const temporary = `${destination}.${process.pid}.tmp`;
-  await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+  // The evidence is committed: anything that names this machine is replaced on the way to disk (#166).
+  await fs.writeFile(temporary, redactHostIdentity(`${JSON.stringify(value, null, 2)}\n`), 'utf8');
   await fs.rename(temporary, destination);
 }
 
@@ -262,7 +264,7 @@ const markdown = [
     ? '必須gateの未充足を残したままリリースは承認しない。失敗又は未検証のacceptance requirementを解消して、監査を再実行する必要がある。'
     : '制御済みの検証gateは充足している。有限探索、test doubleと実環境の差、未採用の入力領域を条件・監視・rollbackを伴う残存リスクとして扱うため、判定はCONDITIONAL-GOとする。'
 ].join('\n');
-await fs.writeFile(path.join(evidenceRoot, 'adversarial-audit.md'), `${markdown}\n`, 'utf8');
+await fs.writeFile(path.join(evidenceRoot, 'adversarial-audit.md'), redactHostIdentity(`${markdown}\n`), 'utf8');
 const releaseAssessment = [
   '# リリース評価',
   '',
@@ -284,6 +286,6 @@ const releaseAssessment = [
   '',
   ...adversarialFindings.filter(finding => finding.severity !== 'high').map(finding => `- ${finding.requirement ?? finding.category ?? 'finding'}: ${finding.detail}`)
 ].join('\n');
-await fs.writeFile(path.join(evidenceRoot, 'release-assessment.md'), `${releaseAssessment}\n`, 'utf8');
+await fs.writeFile(path.join(evidenceRoot, 'release-assessment.md'), redactHostIdentity(`${releaseAssessment}\n`), 'utf8');
 console.log(`adversarial-audit decision=${releaseDecision} technical=${allTechnicalGatesPassed} unverified=${unverifiedRequirements.length}`);
 if (enforceReleaseGate && releaseDecision === 'NO-GO') process.exitCode = 1;

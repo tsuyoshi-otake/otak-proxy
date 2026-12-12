@@ -57,7 +57,7 @@
 3. **決定性**: 故障注入、PBT seed、時刻、乱数、試行回数、並行度をすべて記録・指定可能にする。
 4. **境界の忠実性**: fake は成功値だけでなくエラー分類、遅延、停止、dispose、部分書込みを再現する。
 5. **最終状態の明示**: catch、skip、retry、delegate、cancel、timeout の全経路に terminal state と最終化の所有者を定義する。
-6. **隔離**: 実行中の一時ファイルは repository 外の `C:\Users\developer\tmp\` 配下に限定し、公式証跡だけを明示的に spec 配下へ保存する。
+6. **隔離**: 実行中の一時ファイルは repository 外の `~/tmp/` 配下に限定し、公式証跡だけを明示的に spec 配下へ保存する。
 7. **否定的検証**: known-bad oracle、到達可能性の逆不変条件、mutation survivor の再監査を必須にする。
 
 ## 3. 全体アーキテクチャ
