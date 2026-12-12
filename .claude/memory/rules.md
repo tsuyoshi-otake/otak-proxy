@@ -49,6 +49,10 @@
   実行ごとのディレクトリに向けて最後に消すので、`os.tmpdir()` に直接作って消さないテストも unit lane では漏れが
   見えない。mocha を直接動かすと残る（PR #114 の repository モードのテストが `otak-iuc-repo-*` を 2 個残した。
   `makeDir` で suite の `workDir` の下に移し、mocha を直接動かす前後で数が変わらないことを確かめた）。
+  同じ仕組みは、テストが `os.tmpdir()` の形を仮定していることも隠す。unit lane の temp は 2 区間以上で、Linux の
+  `/tmp` や `D:\` は 1 区間（`isRedactableRoot` が false）。新しいテストは、隔離の preload なし
+  （`scripts/unit-worker-isolation.cjs` を付けない）で `TEMP=D:\ TMP=D:\ TMPDIR=D:\` にして 1 回通してから push する。
+  #166 の P1 は、Codex が Linux の `/tmp` で動かすまで見えなかった（CI の unit lane も隔離するので観測できない）。
 - **mocha を直接叩くときは `GIT_CONFIG_GLOBAL` / `NPM_CONFIG_USERCONFIG` を自分で設定する。**
   分離を用意しているのは `scripts/run-unit-tests.mjs` と `.vscode-test.mjs` の側であって
   mocha ではない。`npx mocha ...` を直に実行すると `GitConfigManager.test.ts` の
@@ -469,6 +473,11 @@
   証拠を書き出すスクリプトを増やすときは、書く直前の文字列を `scripts/assurance/redact-host-identity.mjs` の
   `redactHostIdentity` に通す（チェックアウト、temp、ホーム、ホスト名が `<repo>` `<tmp>` `<home>` `<host>` になる）。
   コミット済みのファイルだけを直しても、次の再生成で戻る（#166）。
+  パスの始まりと終わりを知っているのは、この module だけ（`JSON.stringify` が改行を `\n`、制御文字を `\uXXXX` と書いた
+  直後も始まり）。ガードは `findProfilePaths` / `findDrivePaths` を呼び、自前の正規表現を持たない（PR #167: 同じ
+  パターンを 2 か所に持った結果、行頭のパスを 2 か所とも取りこぼした）。ホスト名は、`"host"` フィールドを常に `<host>`
+  にし、自由文は `isIdentifyingHostname`（4 文字以上で、数字・`_`・`.`・`-` を含む）のときだけ探す（`unit` `true` `null`
+  のマシン名で、JSON のリテラルと check の id が壊れる）。
 
 ## 資格情報と URL
 
@@ -697,3 +706,6 @@
 - **Bash ツールの `grep -E` にバックスラッシュを書かない（半分に削られる）。** #166 の最初の走査は 14 ファイルしか拾わず、
   本当は 26 あった（`tla.json` と、`..` で始まる相対パスの形を取りこぼした）。区切りは `[^[:alnum:]]{1,2}` のように
   文字クラスで書くか、node のテストに任せる。件数は別のパターンでも数えて突き合わせる。
+
+- **GNU tar（Git Bash）は `C:\…` を `host:path` と読む（`tar: Cannot connect to C: resolve failed`）。** 一時的なアーカイブは
+  `-f -` で stdin から渡すか、`--force-local` を付ける（#167 の検証スクリプトで踏んだ）。

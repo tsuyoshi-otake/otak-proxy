@@ -2760,3 +2760,53 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
   - 区切りのパターンを「1 個以上」にすると、JSON のエスケープ済みテキスト（バックスラッシュが 2 つ）にも同じ規則が効く。生成物は `.json` なので、これが無いと raw のファイルは拾えない。
   - 新しいファイルは `git add` するまで `git ls-files` に出ない。`git ls-files` を使うガードのテストは、追加前だと「一致が消えた」と誤って読む。
   - temp の綴りは長い形と 8.3 の形があり、`realpathSync.native` で両方が出る。どちらも同じ置換先にする。
+
+## 2026-12-12 — #166 PR #167 のレビュー指摘 3 件（JSON エスケープ直後のパス、ホスト名の置換、temp が 1 区間のマシン）
+
+**Issue**: #166
+**PR**: #167（ブランチ `fix/166-redact-host-identity`）
+**コミット**: `7671275`（修正）。この記録は同じ PR の docs(memory) コミット
+**分担**: 調査、実装、テスト、PR は Claude Code（Sonnet 5.5）。採点は独立した検証役（rubric-verifier）。
+
+- 症状: Codex が `deef43d` に 3 件のコメントを付けた（P1 が 1 件、P2 が 2 件）。3 件とも再現した。
+  - P2: `JSON.stringify` を通した出力の行頭にあるパス（`stderrTail` に `\nC:\Users\alice\project\index.js`）が、既知のルートに alice のホームを入れても置換されず、`findProfilePaths` も拾わなかった。`run-mutation.mjs` が書く出力の末尾が当たる。
+  - P2: ホスト名が `true`・`null`・`unit` のマシンでは、`"passed": true` が `"passed": <host>` になって JSON が壊れ、`unit` は check の id まで書き換えて監査が「必須の check がない」と読む。
+  - P1: Linux の `/tmp` では `run-tla evidence` のテストが落ちる（`isRedactableRoot('/tmp')` は意図して false）。
+- 根本原因:
+  - P2（パス）: `JSON.stringify` は改行を `\` と `n` の 2 文字で書く。パスの始まりを「名前の途中でない」と判定する後読みが、その `n` を名前の最後の文字と読んだ。ガードは同じパターンを自前で持っていて、同じ盲点を持っていた（1 つの定義が 2 か所にあった）。
+  - P2（ホスト名）: ホスト名を、JSON のリテラルや id を区別せず、全文の単語として置換していた。普通の単語と同じ名前のマシンで壊れる。
+  - P1: テストが「このマシンの temp は置換できる」と仮定していた。unit lane（と CI）は `scripts/unit-worker-isolation.cjs` が TEMP を 2 区間以上のディレクトリに付け替えるので、1 区間の temp（Linux の `/tmp`、`D:\`）で落ちる条件が見えなかった。CI の unit lane では落ちない（PR #167 の CI は通っていた）ので、Codex の「CI を止める」は当たっていないが、mocha を直接動かすと落ちる点は本当だった。
+- 修正:
+  - `scripts/assurance/redact-host-identity.mjs`: パスの始まりの定義 `PATH_START` が、JSON のエスケープの終わり（`\n` `\r` `\t` `\b` `\f` `\uXXXX`）の直後も始まりとして認める。定義は 1 か所で、プロファイル規則、既知のルート、ドライブつきパスの 3 つが同じものを使う。`findDrivePaths` を新しく export した。
+  - 同じファイル: `"host"` フィールドは中身にかかわらず `<host>` にする。自由文のホスト名は、`isIdentifyingHostname`（4 文字以上で、数字・`_`・`.`・`-` のどれかを含む）が真のときだけ単語として置換する。`unit`・`true`・`null`・`runner`・`localhost` のような文字だけの名前は探さない（誰も特定せず、ファイルを壊す）。
+  - `src/test/hostIdentityLeak.test.ts`: ガードの自前のドライブパスの正規表現をやめ、module の `findDrivePaths` を呼ぶ。`DELIBERATE`（7 件）は変えていない。
+  - `src/test/hostIdentityRedaction.test.ts`: 新しいテスト 5 件（改行・CR LF・タブ・BS・FF・ESC のあとのパス、単語の途中の `\n` は始まりでない、普通の単語のホスト名、`host` フィールド、`findDrivePaths`）。`run-tla evidence` は子プロセスに `workDir` の下の temp を渡し、`<repo>` `<tmp>` の確認は `isRedactableRoot` が真のルートだけにした。
+  - `CLAUDE.md`: 境界の定義の持ち主、ホスト名の方針、テストが temp を置換できると仮定しないこと。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| fail-before（単体） | 旧 module（`a1e13d6`）で新しい redaction テストを走らせると 18 件中 4 件が落ちる（14 passing / 4 failing）。新しい module では 18 passing |
+| fail-before（再現スクリプト） | 36 項目のスクリプトを旧 module に当てると 21 項目が落ち、新しい module では全部通る |
+| fail-before（P1） | `a1e13d6` の redaction テスト全体を、隔離の preload なしで `TEMP=TMP=TMPDIR=D:\` にして走らせると `run-tla evidence` が 1 件落ちる（「still names D:\otak-proxy-redact-…」）。通常の環境と unit lane の隔離つきでは通る（14 passing）ので、手元でも CI でも見えなかった。修正後は 3 条件とも 19 passing |
+| ガード | 改行・タブの直後のプロファイルパスとドライブつきパスを、追跡ファイルと証拠に足すとガードが落ちる（変異 3 つとも検出、ファイルはハッシュまで元に戻した）。旧ガードの正規表現は同じ文字列で何も返さない |
+| 追跡ファイルの走査 | テキスト 678 本。旧規則だけが拾うもの 0、新規則だけが拾うもの 0。証拠のドライブつきパス 0、`host` の値は `<host>` だけ。証拠 148 本は新しい redactor の不動点（変わるファイル 0）。全追跡ファイルで変わるのは `DELIBERATE` の 7 本だけ |
+| 実機の temp での 22 件 | redaction と leak の 2 ファイルが、隔離の preload つき、`TEMP=D:\` で preload なし、通常の環境の 3 条件で 22 passing |
+| `npm run test:mvp` | exit 0（lint 0 件・unicode 678 files、unit 1663 passing / 5 pending（従来と同じ）+ 直列 90 passing、isolation 2 workers、smoke 4 passing） |
+| 独立した検証役（rubric-verifier、15 項目） | 全部合格（15 項目: 変更範囲、LF、P2 のパス境界（旧 module で 21 項目が落ちる）、P2 のホスト名、新しいテストが旧 module で 4 件落ちる、P1（旧ツリーは `TEMP=D:` で 1 件落ち、新ツリーは 3 条件とも 19 passing）、実クローンの 22 passing を 3 条件、ガードが自前のパターンを持たない、旧ガード正規表現の盲点、追跡ファイル 678 本の走査、証拠の不動点、lint とゲートのログ、ドキュメントとコードの一致、検証役が作った 26 件の入力で取りこぼし 0、後片付け）。指摘されたリスクは 1 つ: ゲートのログは作者の記録で、`test:mvp` 全体は独立して再実行していない |
+| テストのプロセス | 検証役の実行後と自分の確認で、mocha / node / vscode-test のうちこのクローンに関わるものの残りなし（コマンドラインで照合）。一時ディレクトリの残りもなし |
+
+- 残るリスク:
+  - Linux では動かしていない。CI の unit lane は TEMP を付け替えるので、P1 の条件は CI でも観測できない。1 区間の temp は `D:\` で再現した（Linux の `/tmp` と同じ性質）。POSIX 側の新しい記述は PR の CI で確かめる。
+  - 文字だけのホスト名は、`host` フィールド以外の自由文では置換しない。そういう名前のマシンで作った証拠の自由文に名前が出ると残る。名前自体は誰も特定しないと見て受け入れた。
+  - 本物の TLC は今回は動かし直していない。コミット済みの証拠は新しい redactor の不動点で、redactor を通す位置は変えていない。
+  - 履歴は書き換えていない。
+- 範囲外: 履歴の書き換え。unit lane の TEMP の付け替えを 1 区間にして P1 を CI で観測できるようにすること（`scripts/unit-worker-isolation.cjs` の契約を変える）。
+- Learning:
+  - 「パスはどこで始まりどこで終わるか」は 1 か所（module）に置き、ガードはその関数を呼ぶ。同じ正規表現を 2 か所に持つと、同じ盲点が 2 か所に残り、片方だけ直しても CI が通ってしまう。
+  - `JSON.stringify` の後の文字列は素のテキストではない。改行は `\` と `n` の 2 文字、他の制御文字は `\uXXXX`。境界の規則を素のテキストだけでテストすると取りこぼすので、`JSON.stringify` を通した入力でも試す。
+  - 単語で置換する規則（ホスト名）は、ファイル形式の語（`true`、`null`、check の id）とぶつかる。フィールドで置換するか、1 台に固有だと分かる形（数字・`-`・`_`・`.`）のときだけ自由文を探す。
+  - unit lane は TEMP を 2 区間以上に付け替えるので、「temp が 1 区間のマシン」で落ちるテストを隠す。新しいテストは、隔離なしと `TEMP=TMP=TMPDIR=D:\` でも 1 回通してから push する。
+  - レビューの指摘は、主張全体ではなく、再現した条件で確かめる。P1 は「CI を止める」は外れ（CI は TEMP を隔離する）、「直接動かすと落ちる」は当たりだった。
+  - GNU tar（Git Bash）は `C:\…` を `host:path` と読む（`Cannot connect to C: resolve failed`）。アーカイブは stdin（`-f -`）で渡す。
