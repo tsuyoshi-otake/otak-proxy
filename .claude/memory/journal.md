@@ -2730,7 +2730,7 @@ Auto: OFF から手動 fallback に入るのは、接続テストで応答が証
 
 | 観点 | 結果 | 対応 |
 | --- | --- | --- |
-| tracked files の個人情報らしき文字列 | v3.2.22..HEAD の追加行に新しい一致はない。既存の一致が 2 種類ある。(1) `.kiro/specs/domain-verification-assurance/` の `design.md` と evidence（`tla.md`、`tla/TLC-*.log`）にあるローカルパス `C:\Users\<account>\…`（汎用のアカウント名）。(2) `CHANGELOG.md` と `src/sync/FileWatcher.ts` にある、#24 を説明する 8.3 短縮名の例 `C:\Users\DEVELO~1` | どちらも今回の差分ではなく、アカウント名も汎用なのでリリースは止めず、ここに記録した。VSIX に入るのは (2) だけ。(1) の evidence は `runs/latest` の生成物で、assurance のテストが読むかは調べていない。消すなら生成側の直しとセットで別に扱う（未対応） |
+| tracked files の個人情報らしき文字列 | v3.2.22..HEAD の追加行に新しい一致はない。既存の一致が 2 種類ある。(1) `.kiro/specs/domain-verification-assurance/` の `design.md` と evidence（`tla.md`、`tla/TLC-*.log`）にあるローカルパス `C:\Users\<account>\…`（汎用のアカウント名）。(2) `CHANGELOG.md` と `src/sync/FileWatcher.ts` にある、#24 を説明する 8.3 短縮名の例（`C:\Users\<account>` の 8.3 短縮形） | どちらも今回の差分ではなく、アカウント名も汎用なのでリリースは止めず、ここに記録した。VSIX に入るのは (2) だけ。(1) の evidence は `runs/latest` の生成物で、assurance のテストが読むかは調べていない。消すなら生成側の直しとセットで別に扱う（未対応） |
 | コミット履歴の author / committer | v3.2.22..v3.2.23 は既存の `tsuyoshi-otake` と GitHub の merge コミットだけ。新しい ID はない | 書き換えない（2026-10-03 の決定） |
 | 公開設定・タグ・リリース | PUBLIC。タグと GitHub Release の最新は v3.2.22 だった | v3.2.23 も VSIX 付きで作った |
 | LICENSE | MIT の `LICENSE` あり（GitHub の license API も MIT と判定） | — |
