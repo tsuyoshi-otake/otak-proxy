@@ -21,10 +21,16 @@
  * file in place. It is plain ESM with node built-ins only, because the
  * assurance scripts run without (and before) `tsc`.
  *
+ * This module is the one place that knows where an absolute path starts and
+ * ends inside a text, JSON-escaped or not: the redactor and the leak test
+ * (findProfilePaths, findDrivePaths) ask it, so they cannot disagree.
+ *
  * What it does not do: redact credentials (run-mutation.mjs does that for its
  * own output tails) or paths that are not identifying (C:\Program Files,
  * /usr/bin). A profile folder whose name contains a space is only caught
- * through the exact home directory of the machine that wrote the text.
+ * through the exact home directory of the machine that wrote the text. A host
+ * name made of letters only is not searched for in free text (see
+ * isIdentifyingHostname); the "host" field is redacted whatever it holds.
  */
 import { realpathSync } from 'node:fs';
 import os from 'node:os';
@@ -45,8 +51,14 @@ const SEPARATORS = '[\\\\/]+';
 // A path component that names a user: letters and digits of any script, then
 // also . _ ~ - (john.doe, ALICE~1).
 const NAME = '[\\p{L}\\p{N}_~][\\p{L}\\p{N}._~-]*';
-// Where a path starts or ends: not in the middle of a longer name.
-const NOT_PRECEDED_BY_NAME = '(?<![\\p{L}\\p{N}_.~-])';
+// What JSON.stringify writes for a newline, a carriage return, a tab, a
+// backspace, a form feed or any other control character: a backslash and a
+// letter (\n) or four hex digits (\u001b). Looked behind, that is one
+// separator, not the end of a name that happens to end in "n".
+const JSON_ESCAPE_ENDING = '\\\\(?:[nrtbf]|u[0-9a-fA-F]{4})';
+// Where a path starts: not in the middle of a longer name.
+const PATH_START = `(?:(?<![\\p{L}\\p{N}_.~-])|(?<=${JSON_ESCAPE_ENDING}))`;
+// Where a path ends: not in the middle of a longer name.
 const NOT_FOLLOWED_BY_NAME = '(?![\\p{L}\\p{N}_~-]|\\.[\\p{L}\\p{N}_~-])';
 
 const PROFILE_PATTERNS = [
@@ -54,12 +66,25 @@ const PROFILE_PATTERNS = [
   // a path relative to the checkout that climbs into one (..\..\Users\<name>,
   // which is how npm, installed outside the checkout, shows up).
   new RegExp(
-    `(?:${NOT_PRECEDED_BY_NAME}[A-Za-z]:${SEPARATORS}|(?:\\.\\.${SEPARATORS})+)Users${SEPARATORS}${NAME}`,
+    `(?:${PATH_START}[A-Za-z]:${SEPARATORS}|(?:\\.\\.${SEPARATORS})+)Users${SEPARATORS}${NAME}`,
     'giu'
   ),
   // /home/<name> (Linux), /Users/<name> (macOS), /c/Users/<name> (Git Bash).
-  new RegExp(`${NOT_PRECEDED_BY_NAME}/(?:home|Users|[A-Za-z]/Users)/${NAME}`, 'gu')
+  new RegExp(`${PATH_START}/(?:home|Users|[A-Za-z]/Users)/${NAME}`, 'gu')
 ];
+
+// Any drive-letter path, whoever's it is: one or two backslashes (raw or
+// JSON-escaped) or a forward slash that is not the start of "//" (a URL).
+// Wider than the profile rule on purpose: the leak test is the net under it,
+// so a drive letter may follow punctuation such as "-" that the redactor
+// itself does not treat as a path start.
+const DRIVE_PATH = new RegExp(
+  `(?:(?<![A-Za-z0-9])|(?<=${JSON_ESCAPE_ENDING}))[A-Za-z]:(?:\\\\{1,2}|/(?!/))[^\\s"']+`,
+  'gu'
+);
+
+// In evidence a "host" field is the machine that ran the generator.
+const HOST_FIELD = /("host"\s*:\s*")(?:[^"\\]|\\.)*(")/gu;
 
 function escapeRegExp(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -78,10 +103,23 @@ export function isRedactableRoot(root) {
   return segmentsOf(String(root)).length >= 2;
 }
 
+/**
+ * Whether the host name can be searched for in free text. A name made of
+ * letters only (unit, true, null, runner, localhost) is also a word the
+ * evidence uses for something else: a JSON literal, the id of a check, a
+ * class of machines. Rewriting it would corrupt the file and identify nobody.
+ * A name with a digit, a hyphen, an underscore or a dot (DESKTOP-4F2K9Q1,
+ * fv-az123, laptop.local) names one machine and cannot collide by accident.
+ */
+export function isIdentifyingHostname(hostname) {
+  const name = String(hostname);
+  return name.length >= MIN_HOSTNAME_LENGTH && /[\p{N}_.-]/u.test(name);
+}
+
 function rootPattern(root) {
   const leadingSeparator = /^[\\/]/u.test(root) ? SEPARATORS : '';
   const body = segmentsOf(root).map(escapeRegExp).join(SEPARATORS);
-  return new RegExp(`${NOT_PRECEDED_BY_NAME}${leadingSeparator}${body}${NOT_FOLLOWED_BY_NAME}`, 'giu');
+  return new RegExp(`${PATH_START}${leadingSeparator}${body}${NOT_FOLLOWED_BY_NAME}`, 'giu');
 }
 
 function spellings(directory) {
@@ -118,7 +156,9 @@ let defaultIdentity;
  * inside the home becomes <tmp> rather than <home>\AppData\Local\Temp; the
  * generic profile rule then catches a profile the machine does not know about
  * (a path copied from another machine, or an 8.3 spelling); the host name
- * goes last. The result is stable: redacting it again changes nothing.
+ * goes last, as the "host" field whatever it holds and, when it names one
+ * machine (isIdentifyingHostname), as a whole word anywhere. The result is
+ * stable: redacting it again changes nothing.
  */
 export function redactHostIdentity(text, identity = (defaultIdentity ??= hostIdentity())) {
   let redacted = String(text);
@@ -131,7 +171,8 @@ export function redactHostIdentity(text, identity = (defaultIdentity ??= hostIde
   for (const pattern of PROFILE_PATTERNS) {
     redacted = redacted.replace(pattern, PLACEHOLDERS.home);
   }
-  if (identity.hostname.length >= MIN_HOSTNAME_LENGTH) {
+  redacted = redacted.replace(HOST_FIELD, (_, open, close) => `${open}${PLACEHOLDERS.host}${close}`);
+  if (isIdentifyingHostname(identity.hostname)) {
     const whole = new RegExp(`(?<![\\p{L}\\p{N}_-])${escapeRegExp(identity.hostname)}(?![\\p{L}\\p{N}_-])`, 'giu');
     redacted = redacted.replace(whole, PLACEHOLDERS.host);
   }
@@ -145,4 +186,12 @@ export function redactHostIdentity(text, identity = (defaultIdentity ??= hostIde
  */
 export function findProfilePaths(text) {
   return PROFILE_PATTERNS.flatMap(pattern => [...String(text).matchAll(pattern)].map(match => match[0]));
+}
+
+/**
+ * Every drive-letter path in `text`, whoever's it is. The leak test holds the
+ * generated evidence to "no absolute path but the Node install" with this.
+ */
+export function findDrivePaths(text) {
+  return String(text).match(DRIVE_PATH) ?? [];
 }

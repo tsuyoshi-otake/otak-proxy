@@ -43,6 +43,7 @@ interface TrackedFile {
 }
 
 let findProfilePaths: (text: string) => string[];
+let findDrivePaths: (text: string) => string[];
 let tracked: TrackedFile[] | undefined;
 
 function readTrackedTextFiles(): TrackedFile[] | undefined {
@@ -73,7 +74,7 @@ suite('tracked files carry no host identity', () => {
         const moduleSpecifier = pathToFileURL(
             path.resolve(repoRoot, 'scripts/assurance/redact-host-identity.mjs')
         ).href;
-        findProfilePaths = (await import(moduleSpecifier)).findProfilePaths;
+        ({ findProfilePaths, findDrivePaths } = await import(moduleSpecifier));
         tracked = readTrackedTextFiles();
     });
 
@@ -107,15 +108,14 @@ suite('tracked files carry no host identity', () => {
     });
 
     test('generated evidence names no absolute path but the Node install, and no host', function () {
-        // A drive-letter path (one or two backslashes: raw or JSON-escaped), not a URL scheme or a word ending in a letter.
-        const drivePath = /(?<![A-Za-z0-9])[A-Za-z]:(?:\\{1,2}|\/(?!\/))[^\s"']+/gu;
+        // What a drive-letter path is (raw or JSON-escaped, and not a URL) is decided by the module that redacts it.
         const nodeInstall = /[A-Za-z]:\\{1,2}Program Files(?: \(x86\))?/giu;
         const evidence = trackedFiles(this).filter(({ file }) => file.startsWith(EVIDENCE_DIRECTORY));
         assert.ok(evidence.length > 100, `expected the committed evidence under ${EVIDENCE_DIRECTORY}, found ${evidence.length} files`);
 
         const stray: string[] = [];
         for (const { file, text } of evidence) {
-            for (const found of text.replace(nodeInstall, '').match(drivePath) ?? []) {
+            for (const found of findDrivePaths(text.replace(nodeInstall, ''))) {
                 stray.push(`${file}: ${found}`);
             }
             for (const match of text.matchAll(/"host"\s*:\s*"([^"]*)"/gu)) {

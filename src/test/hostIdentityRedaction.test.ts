@@ -29,8 +29,10 @@ interface RedactionModule {
     PLACEHOLDERS: { repo: string; tmp: string; home: string; host: string };
     hostIdentity: (options?: { repoRoot?: string }) => Identity;
     isRedactableRoot: (root: string) => boolean;
+    isIdentifyingHostname: (hostname: string) => boolean;
     redactHostIdentity: (text: string, identity?: Identity) => string;
     findProfilePaths: (text: string) => string[];
+    findDrivePaths: (text: string) => string[];
 }
 
 const repoRoot = path.resolve(__dirname, '../..');
@@ -122,6 +124,41 @@ suite('host identity redaction', () => {
         }
     });
 
+    test('redacts a path that follows a JSON-escaped newline, tab or control character', () => {
+        // JSON.stringify writes those as a backslash and a letter (\n) or four hex digits (\u001b). Read as
+        // text, that is the end of a name that happens to end in "n", which hid every path at the start of a
+        // captured output line (#166, review of the first version).
+        const samples: Array<[string, string]> = [
+            ['C:\\Users\\alice\\project\\index.js', '<home>\\project\\index.js'],
+            ['C:\\Users\\alice\\AppData\\Local\\Temp\\run-1\\out.log', '<tmp>\\run-1\\out.log'],
+            ['C:\\Users\\bob\\project\\index.js', '<home>\\project\\index.js'],
+            ['D:\\work\\otak-proxy\\formal\\A.cfg', '<repo>\\formal\\A.cfg'],
+            ['/home/bob/work/x.js', '<home>/work/x.js'],
+            ['/srv/build/otak-proxy/formal/A.cfg', '<repo>/formal/A.cfg']
+        ];
+        for (const separator of ['\n', '\r\n', '\t', '\b', '\f', '\u001b']) {
+            for (const [sample, expected] of samples) {
+                const label = `${JSON.stringify(separator)} then ${sample}`;
+                const json = JSON.stringify({ tail: `first${separator}${sample}${separator}last` });
+                assert.ok(mod.findProfilePaths(json).length > 0 || sample.startsWith('D:') || sample.startsWith('/srv'), label);
+                const redacted = redact(json);
+                assert.deepStrictEqual(JSON.parse(redacted), { tail: `first${separator}${expected}${separator}last` }, label);
+            }
+        }
+    });
+
+    test('does not read a JSON escape in the middle of a word as the start of a path', () => {
+        // The escape has to be the character right before the path: a letter before it is still a longer name.
+        for (const sample of [
+            JSON.stringify('a\nsrc/home/bob/x.ts'),
+            JSON.stringify('a\tsrc/Users/bob/list.tsx'),
+            JSON.stringify({ doc: 'see\nthe /tmp/home/x' })
+        ]) {
+            assert.strictEqual(redact(sample), sample);
+            assert.deepStrictEqual(mod.findProfilePaths(sample), [], sample);
+        }
+    });
+
     test('leaves paths alone that identify nobody', () => {
         for (const sample of [
             'C:\\Program Files\\nodejs\\node.exe',
@@ -150,6 +187,42 @@ suite('host identity redaction', () => {
         const shortHost: Identity = { roots: [], hostname: 'pc1' };
         assert.strictEqual(redact('pc1 and pc1', shortHost), 'pc1 and pc1');
         assert.strictEqual(redact('anything', { roots: [], hostname: '' }), 'anything');
+    });
+
+    test('does not search free text for a host name that is also an ordinary word', () => {
+        // A machine can be called "true", "null" or "unit". Searched for as a whole word, that name rewrote the JSON
+        // literals and the id of a check in the very evidence it was meant to clean (#166, review of the first version).
+        const report = {
+            passed: true,
+            error: null,
+            host: 'whatever',
+            checks: [{ id: 'unit', ok: false }],
+            note: 'unit tests ran on localhost under a runner'
+        };
+        const json = JSON.stringify(report);
+        for (const hostname of ['true', 'null', 'unit', 'localhost', 'runner', 'Test', 'UBUNTU']) {
+            assert.deepStrictEqual(JSON.parse(redact(json, { roots: [], hostname })), { ...report, host: '<host>' }, hostname);
+        }
+        assert.deepStrictEqual(
+            ['DESKTOP-4F2K9Q1', 'fv-az123-456', 'laptop.local', 'ip_10_0_0_1', 'alice-pc01'].map(mod.isIdentifyingHostname),
+            [true, true, true, true, true]
+        );
+        assert.deepStrictEqual(
+            ['unit', 'true', 'null', 'localhost', 'runner', 'pc1', 'a-b', ''].map(mod.isIdentifyingHostname),
+            [false, false, false, false, false, false, false, false]
+        );
+    });
+
+    test('redacts the host field whatever the machine is called, and the name of a machine that has one', () => {
+        // The field is how evidence names the machine; a file written elsewhere may name another machine.
+        assert.strictEqual(redact('{"host":"ubuntu","a":1}', { roots: [], hostname: 'someother-host9' }), '{"host":"<host>","a":1}');
+        assert.strictEqual(redact('{"host" : "x\\"y"}', { roots: [], hostname: '' }), '{"host" : "<host>"}');
+        assert.strictEqual(redact('{"host":null,"hostname":"keep"}', { roots: [], hostname: '' }), '{"host":null,"hostname":"keep"}');
+        const named: Identity = { roots: [], hostname: 'DESKTOP-4F2K9Q1' };
+        assert.strictEqual(
+            redact(JSON.stringify({ host: 'DESKTOP-4F2K9Q1', log: 'started on DESKTOP-4F2K9Q1\nfinished' }), named),
+            JSON.stringify({ host: '<host>', log: 'started on <host>\nfinished' })
+        );
     });
 
     test('is idempotent and leaves clean text untouched', () => {
@@ -190,6 +263,14 @@ suite('host identity redaction', () => {
         assert.deepStrictEqual(mod.findProfilePaths('nothing to see'), []);
     });
 
+    test('findDrivePaths reports a drive-letter path, JSON-escaped or not, and no URL', () => {
+        assert.deepStrictEqual(mod.findDrivePaths('a D:\\data\\f.txt b C:/x/y c'), ['D:\\data\\f.txt', 'C:/x/y']);
+        assert.deepStrictEqual(mod.findDrivePaths('"D:\\\\data\\\\f.txt"'), ['D:\\\\data\\\\f.txt']);
+        // A path at the start of a captured output line, after the escaped newline.
+        assert.deepStrictEqual(mod.findDrivePaths(JSON.stringify({ tail: 'first\nE:\\data\\f.txt' })), ['E:\\\\data\\\\f.txt']);
+        assert.deepStrictEqual(mod.findDrivePaths('see https://example.com/a and file:///etc/hosts and x:/'), []);
+    });
+
     test('hostIdentity() describes the machine it runs on', () => {
         const described = mod.hostIdentity({ repoRoot });
         const tokens = new Map(described.roots.map(entry => [entry.root, entry.token]));
@@ -200,11 +281,16 @@ suite('host identity redaction', () => {
                 assert.strictEqual(tokens.get(directory), token, directory);
             }
         }
-        // What it describes is what it then removes.
+        // What it describes is what it then removes, unless the checkout is a one-segment directory
+        // (a container that works in /app), which is deliberately never rewritten.
         const sample = `${repoRoot}${path.sep}formal${path.sep}A.cfg on ${os.hostname()}`;
         const redacted = mod.redactHostIdentity(sample, described);
-        assert.ok(!redacted.includes(repoRoot), redacted);
-        assert.ok(redacted.startsWith('<repo>'), redacted);
+        if (mod.isRedactableRoot(repoRoot)) {
+            assert.ok(!redacted.includes(repoRoot), redacted);
+            assert.ok(redacted.startsWith('<repo>'), redacted);
+        } else {
+            assert.ok(redacted.startsWith(repoRoot), redacted);
+        }
     });
 });
 
@@ -265,12 +351,21 @@ suite('run-tla evidence', function () {
     test('names neither the checkout, the home, the temp directory nor the host', () => {
         const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'otak-proxy-redact-'));
         try {
-            const evidenceDir = path.join(workDir, 'evidence');
+            // The generator redacts the temp directory its own process sees. A system temp directory such as /tmp
+            // is one segment deep and is deliberately never rewritten (that would rewrite far more than one
+            // machine's identity), so the child gets a temp directory of its own with two segments and is shown
+            // nothing outside it. The test is about the writers, not about where this machine keeps temp files.
+            const childTmp = path.join(workDir, 'tmp');
+            const evidenceDir = path.join(childTmp, 'evidence');
+            fs.mkdirSync(evidenceDir, { recursive: true });
             const result = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/assurance/run-tla.mjs')], {
                 cwd: repoRoot,
                 env: {
                     ...process.env,
-                    OTAK_PROXY_TLC_CMD: writeFakeTlc(workDir),
+                    TEMP: childTmp,
+                    TMP: childTmp,
+                    TMPDIR: childTmp,
+                    OTAK_PROXY_TLC_CMD: writeFakeTlc(childTmp),
                     OTAK_PROXY_ASSURANCE_EVIDENCE_DIR: evidenceDir
                 },
                 encoding: 'utf8',
@@ -285,8 +380,11 @@ suite('run-tla evidence', function () {
             assert.ok(written.has('tla.md'));
             assert.strictEqual([...written.keys()].filter(name => name.startsWith('tla' + path.sep)).length, 10);
 
-            const identifying = [repoRoot, os.homedir(), workDir, os.hostname()]
-                .concat(mod.isRedactableRoot(os.tmpdir()) ? [os.tmpdir()] : [])
+            // What the redactor is meant to remove: every root it can rewrite, the directory above the child's
+            // temp directory (which holds this test's own files), and a host name that names one machine.
+            const identifying = [repoRoot, os.homedir(), workDir, childTmp]
+                .filter(directory => mod.isRedactableRoot(directory))
+                .concat(mod.isIdentifyingHostname(os.hostname()) ? [os.hostname()] : [])
                 .filter(value => value.length >= 4);
             for (const [name, text] of written) {
                 const flat = text.replace(/\\\\/gu, '\\').toLowerCase();
@@ -296,8 +394,11 @@ suite('run-tla evidence', function () {
                 assert.deepStrictEqual(mod.findProfilePaths(text), [], name);
             }
             // The placeholders are what makes the evidence still readable.
-            assert.ok(written.get('tla.json')!.includes('<repo>'), 'tla.json keeps the config path relative to <repo>');
-            assert.ok(written.get(path.join('tla', 'TLC-LIFECYCLE-SMALL.log'))!.includes('Parsing file '));
+            if (mod.isRedactableRoot(repoRoot)) {
+                assert.ok(written.get('tla.json')!.includes('<repo>'), 'tla.json keeps the config path relative to <repo>');
+            }
+            const log = written.get(path.join('tla', 'TLC-LIFECYCLE-SMALL.log'))!;
+            assert.ok(log.includes('Parsing file <tmp>'), `the module path TLC printed is relative to <tmp>: ${log.slice(0, 300)}`);
         } finally {
             fs.rmSync(workDir, { recursive: true, force: true });
         }
