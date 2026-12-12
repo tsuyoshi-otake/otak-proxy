@@ -2769,7 +2769,7 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
 **分担**: 調査、実装、テスト、PR は Claude Code（Sonnet 5.5）。採点は独立した検証役（rubric-verifier）。
 
 - 症状: Codex が `deef43d` に 3 件のコメントを付けた（P1 が 1 件、P2 が 2 件）。3 件とも再現した。
-  - P2: `JSON.stringify` を通した出力の行頭にあるパス（`stderrTail` に `\nC:\Users\alice\project\index.js`）が、既知のルートに alice のホームを入れても置換されず、`findProfilePaths` も拾わなかった。`run-mutation.mjs` が書く出力の末尾が当たる。
+  - P2: `JSON.stringify` を通した出力の行頭にあるパス（`stderrTail` の改行の直後に、ドライブつきのプロファイルパスがある場合）が、そのユーザーのホームを既知のルートに入れても置換されず、`findProfilePaths` も拾わなかった。`run-mutation.mjs` が書く出力の末尾が当たる。
   - P2: ホスト名が `true`・`null`・`unit` のマシンでは、`"passed": true` が `"passed": <host>` になって JSON が壊れ、`unit` は check の id まで書き換えて監査が「必須の check がない」と読む。
   - P1: Linux の `/tmp` では `run-tla evidence` のテストが落ちる（`isRedactableRoot('/tmp')` は意図して false）。
 - 根本原因:
@@ -2795,6 +2795,7 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
 | 実機の temp での 22 件 | redaction と leak の 2 ファイルが、隔離の preload つき、`TEMP=D:\` で preload なし、通常の環境の 3 条件で 22 passing |
 | `npm run test:mvp` | exit 0（lint 0 件・unicode 678 files、unit 1663 passing / 5 pending（従来と同じ）+ 直列 90 passing、isolation 2 workers、smoke 4 passing） |
 | 独立した検証役（rubric-verifier、15 項目） | 全部合格（15 項目: 変更範囲、LF、P2 のパス境界（旧 module で 21 項目が落ちる）、P2 のホスト名、新しいテストが旧 module で 4 件落ちる、P1（旧ツリーは `TEMP=D:` で 1 件落ち、新ツリーは 3 条件とも 19 passing）、実クローンの 22 passing を 3 条件、ガードが自前のパターンを持たない、旧ガード正規表現の盲点、追跡ファイル 678 本の走査、証拠の不動点、lint とゲートのログ、ドキュメントとコードの一致、検証役が作った 26 件の入力で取りこぼし 0、後片付け）。指摘されたリスクは 1 つ: ゲートのログは作者の記録で、`test:mvp` 全体は独立して再実行していない |
+| CI（`e1490cf`） | unit lane の `tracked files carry no host identity` が 1 件落ちた。この記録の症状に書いた例のパス（ドライブつきのプロファイルパス）が、新しいガードに当たった。ガードは意図どおり動いた。記録のコミットのあとに unit lane を回さず、`lint:unicode` だけで push した。例を言葉に直し、unit lane を回し直した |
 | テストのプロセス | 検証役の実行後と自分の確認で、mocha / node / vscode-test のうちこのクローンに関わるものの残りなし（コマンドラインで照合）。一時ディレクトリの残りもなし |
 
 - 残るリスク:
@@ -2810,3 +2811,4 @@ v3.2.20 の公開後に届いた Codex の指摘 3 件（同期）の修正を�
   - unit lane は TEMP を 2 区間以上に付け替えるので、「temp が 1 区間のマシン」で落ちるテストを隠す。新しいテストは、隔離なしと `TEMP=TMP=TMPDIR=D:\` でも 1 回通してから push する。
   - レビューの指摘は、主張全体ではなく、再現した条件で確かめる。P1 は「CI を止める」は外れ（CI は TEMP を隔離する）、「直接動かすと落ちる」は当たりだった。
   - GNU tar（Git Bash）は `C:\…` を `host:path` と読む（`Cannot connect to C: resolve failed`）。アーカイブは stdin（`-f -`）で渡す。
+  - 記録（journal と rules）も、ガードが走査する追跡ファイルの 1 つ。例のパスをそのまま書くと、自分のガードに落ちる（`e1490cf` の CI で、症状の例に書いたドライブつきのプロファイルパスが当たった）。例は言葉で書く。記録のコミットのあとにも unit lane を回してから push する（検証役の採点も、修正のコミットまでで、記録のコミットは見ていなかった）。
