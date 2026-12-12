@@ -1,5 +1,15 @@
 # Change Log
 
+## [3.2.24] - 2026-12-13
+
+### Fixed
+- When Auto falls back to the manual proxy because the system uses a PAC, WPAD or GNOME auto-configuration that this extension cannot resolve, the notification once again says which auto-configuration is being ignored ("Ignoring unsupported system auto-config (...); using manual fallback: ..."). The message has been in every language file since 3.2.7, but the code that showed it was lost in a merge and no CI lane ran the test that covers it, so the notice said only that no system proxy was detected (#160).
+
+### Changed
+- Release pipeline: the CI and publish workflows no longer stop when an unrelated package source cannot be refreshed before the test dependencies are installed (for example the 403 from `packages.microsoft.com` that stopped the first publish run of 3.2.23). Installing `xvfb` is now the only gate (#165).
+- CI now runs the VS Code extension-host test lane on every pull request and every push to `main`. The unit lane skips every test that imports `vscode`, so those tests did not gate merges before (#160).
+- Evidence files in the repository no longer name the machine that generated them (checkout path, temporary directory, user folder, host name), and a unit test fails when a local user path is committed again (#166).
+
 ## [3.2.23] - 2026-12-11
 
 ### Fixed
