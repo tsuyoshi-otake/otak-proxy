@@ -38,7 +38,7 @@ jobs:
         run: npm ci
 
       - name: Install Linux test dependencies
-        run: sudo apt-get update && sudo apt-get install -y xvfb
+        run: node scripts/ci/install-linux-test-dependencies.mjs
 
       - name: Lint
         run: npm run lint
@@ -63,3 +63,45 @@ jobs:
       # known high-severity findings are tracked as a follow-up, not fixed here.
       - name: Audit dependencies
         run: npm audit --audit-level=critical
+
+  # The whole VS Code extension-host lane (#160). The unit lane drops every test
+  # file that imports `vscode` and the smoke step runs only the @smoke tests, so
+  # the regression tests for the Auto: OFF / manual-fallback decisions (#152,
+  # #158) would otherwise run only on a developer machine. A separate job runs
+  # alongside the other one instead of extending its wall-clock time.
+  extension-host-tests:
+    name: Extension host tests
+    if: github.repository == 'tsuyoshi-otake/otak-proxy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Linux test dependencies
+        run: node scripts/ci/install-linux-test-dependencies.mjs
+
+      # `npm test` compiles, downloads VS Code and runs every test file that
+      # imports `vscode`. The output is kept for the next step; shell: bash
+      # turns on pipefail, so a failing run still fails here.
+      - name: Extension host tests
+        shell: bash
+        run: xvfb-run -a npm test 2>&1 | tee "$RUNNER_TEMP/host-lane.log"
+
+      # `vscode-test` can exit 0 when the extension host dies before mocha
+      # reports. Pass only on a mocha summary with no failures and with the
+      # suites that guard #152 and #158 actually run.
+      - name: Verify the lane ran to completion
+        run: node scripts/ci/check-host-lane-log.mjs "$RUNNER_TEMP/host-lane.log"

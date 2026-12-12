@@ -94,14 +94,24 @@ suite('Assurance: deterministic failure injection and recovery', () => {
         }
     });
 
-    test('F-PARTIAL-WRITE-001: Git https.proxy write failure compensates the http.proxy write', async () => {
+    test('F-PARTIAL-WRITE-001: Git write-verify failure compensates the http.proxy write', async () => {
+        // Git routes HTTP and HTTPS remotes through http.proxy alone, so a set
+        // writes only that key and never https.proxy. The partial write left to
+        // compensate is one that landed but whose read-back then failed.
         const store: { 'http.proxy': string | null; 'https.proxy': string | null } = {
             'http.proxy': null,
             'https.proxy': null
         };
+        const writes: string[] = [];
+        let inspections = 0;
         const manager = new GitConfigManager({
             commandRunner: async (_command, args) => {
                 if (args.includes('--get-regexp')) {
+                    inspections++;
+                    if (inspections === 2) {
+                        // The inspection right after the write: the read-back fails.
+                        throw Object.assign(new Error('injected read-back failure'), { code: 128, stderr: 'error: read failed' });
+                    }
                     const lines = [
                         store['http.proxy'] ? `http.proxy ${store['http.proxy']}` : '',
                         store['https.proxy'] ? `https.proxy ${store['https.proxy']}` : ''
@@ -111,7 +121,7 @@ suite('Assurance: deterministic failure injection and recovery', () => {
                     }
                     return { stdout: `${lines.join('\n')}\n`, stderr: '' };
                 }
-                if (args.includes('--unset')) {
+                if (args.includes('--unset') || args.includes('--unset-all')) {
                     if (args.includes('http.proxy')) {
                         store['http.proxy'] = null;
                     }
@@ -120,10 +130,9 @@ suite('Assurance: deterministic failure injection and recovery', () => {
                     }
                     return { stdout: '', stderr: '' };
                 }
-                if (args.includes('https.proxy')) {
-                    throw Object.assign(new Error('injected https write failure'), { code: 128, stderr: 'error: write failed' });
-                }
-                store['http.proxy'] = args[args.length - 1];
+                const key = args.includes('https.proxy') ? 'https.proxy' : 'http.proxy';
+                writes.push(key);
+                store[key] = args[args.length - 1];
                 return { stdout: '', stderr: '' };
             }
         });
@@ -134,6 +143,7 @@ suite('Assurance: deterministic failure injection and recovery', () => {
             'safe://proxy/partial-write',
             errors
         );
+        assert.deepStrictEqual(writes, ['http.proxy'], 'the set wrote the routing key only');
         assert.strictEqual(result.success, false);
         assert.strictEqual(result.outcome, 'failed');
         assert.strictEqual(store['http.proxy'], null);

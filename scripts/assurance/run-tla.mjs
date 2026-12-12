@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { redactHostIdentity } from './redact-host-identity.mjs';
 
 const repoRoot = process.cwd();
 const formalRoot = path.join(repoRoot, 'formal');
@@ -261,9 +262,11 @@ for (const run of runs) {
   console.log(result.status);
 }
 
+// The evidence is committed: what names this machine (checkout, temp directory,
+// TLC install, host) is replaced by a placeholder on its way to disk (#166).
 await fs.mkdir(path.join(evidenceRoot, 'tla'), { recursive: true });
 for (const result of results) {
-  await fs.writeFile(path.join(evidenceRoot, 'tla', `${result.id}.log`), result.output, 'utf8');
+  await fs.writeFile(path.join(evidenceRoot, 'tla', `${result.id}.log`), redactHostIdentity(result.output), 'utf8');
 }
 const report = {
   schemaVersion: 1,
@@ -278,7 +281,7 @@ const report = {
   runs: results.map(({ output, ...result }) => result)
 };
 await fs.mkdir(evidenceRoot, { recursive: true });
-await fs.writeFile(path.join(evidenceRoot, 'tla.json'), `${JSON.stringify(report, null, 2)}\n`, 'utf8');
+await fs.writeFile(path.join(evidenceRoot, 'tla.json'), redactHostIdentity(`${JSON.stringify(report, null, 2)}\n`), 'utf8');
 const markdown = [
   '# TLC Result',
   '',
@@ -298,6 +301,6 @@ const markdown = [
     return `| ${result.id} | ${expected} | ${result.status} | ${result.exploration.seedObserved ?? result.seed} | ${states} | ${result.exploration.diameter ?? 'n/a'} | ${result.exploration.deadlockDetected ?? 'n/a'} |`;
   })
 ].join('\n');
-await fs.writeFile(path.join(evidenceRoot, 'tla.md'), `${markdown}\n`, 'utf8');
+await fs.writeFile(path.join(evidenceRoot, 'tla.md'), redactHostIdentity(`${markdown}\n`), 'utf8');
 console.log(`tlc-runs=${results.length} passed=${results.filter(result => result.status === 'passed').length}`);
 if (!report.allPassed) process.exitCode = 1;

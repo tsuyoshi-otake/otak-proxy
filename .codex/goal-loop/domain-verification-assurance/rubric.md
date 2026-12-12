@@ -1,5 +1,5 @@
 # Goal: ドメインモデルと外部境界の欠陥検出力を独立オラクル、PBT、C2、mutation testing、契約テスト及びTLA+で検証する
-Workdir: C:\Codes\tsuyoshi-otake\otak-proxy
+Workdir: <repo>
 Max iterations: 8
 
 ## Criteria

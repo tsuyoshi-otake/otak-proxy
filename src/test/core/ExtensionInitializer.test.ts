@@ -217,11 +217,11 @@ suite('ExtensionInitializer Connection Testing Integration', function() {
                 mode: ProxyMode.Auto,
                 autoProxyUrl: 'http://proxy.example.com:8080'
             };
-            let saveCount = 0;
+            const saved: ProxyState[] = [];
             mockStateManager.getState.callsFake(async () => ({ ...persisted }));
             mockStateManager.saveState.callsFake(async state => {
-                saveCount++;
-                if (saveCount === 1) {
+                saved.push({ ...state });
+                if (saved.length === 1) {
                     await new Promise(resolve => setTimeout(resolve, 20));
                 }
                 persisted = { ...state };
@@ -243,7 +243,15 @@ suite('ExtensionInitializer Connection Testing Integration', function() {
             });
             await initializer.stopSystemProxyMonitoring();
 
-            assert.strictEqual(saveCount, 2);
+            // The reachability event commits its pending state and then clears the
+            // pending flag, so it writes more than once (#135). What serialization
+            // guarantees is that none of those writes - made while the slow first
+            // write was still in flight - leaves out the test metadata it carried.
+            assert.ok(saved.length >= 2, `both events wrote (${saved.length} writes)`);
+            assert.ok(
+                saved.every(state => state.lastTestResult !== undefined),
+                'every write carries the test result'
+            );
             assert.deepStrictEqual(persisted.lastTestResult, testResult);
             assert.strictEqual(typeof persisted.lastTestTimestamp, 'number');
             assert.strictEqual(persisted.proxyReachable, false);

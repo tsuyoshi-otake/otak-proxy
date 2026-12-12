@@ -215,4 +215,67 @@ suite('Release workflow policy', () => {
             }
         }
     });
+
+    // The step every job that runs under xvfb-run needs. It calls a script instead
+    // of spelling `apt-get` out, so the three-or-more copies cannot drift apart
+    // and the tolerant behaviour is tested once (installLinuxTestDependencies.test.ts).
+    const INSTALL_STEP_NAME = 'Install Linux test dependencies';
+    const INSTALL_COMMAND = 'node scripts/ci/install-linux-test-dependencies.mjs';
+
+    /**
+     * The `run:` line of every step called `stepName` in a job body. Fails closed:
+     * a matching step whose `run:` is not a single line is not understood.
+     */
+    function stepRuns(body: string, stepName: string): string[] {
+        const lines = body.split('\n');
+        const runs: string[] = [];
+        lines.forEach((line, index) => {
+            if (line.trim() !== `- name: ${stepName}`) {
+                return;
+            }
+            const run = /^\s+run:\s*(\S.*?)\s*$/.exec(lines[index + 1] ?? '');
+            assert.ok(
+                run && !/^[|>]/.test(run[1]),
+                `the step "${stepName}" must be followed by a single-line run:`
+            );
+            runs.push(run[1]);
+        });
+        return runs;
+    }
+
+    test('every job that runs xvfb-run installs it with the tolerant script, before the first use', () => {
+        let jobsUsingXvfb = 0;
+        for (const file of workflowFiles()) {
+            for (const { name, body } of jobBlocks(read(file))) {
+                if (!/\bxvfb-run\b/.test(body)) {
+                    continue;
+                }
+                jobsUsingXvfb += 1;
+                assert.deepStrictEqual(
+                    stepRuns(body, INSTALL_STEP_NAME),
+                    [INSTALL_COMMAND],
+                    `${path.basename(file)} job "${name}" must run "${INSTALL_COMMAND}" once as "${INSTALL_STEP_NAME}"`
+                );
+                assert.ok(
+                    body.indexOf(INSTALL_STEP_NAME) < body.search(/\bxvfb-run\b/),
+                    `${path.basename(file)} job "${name}" must install xvfb before the first xvfb-run`
+                );
+            }
+        }
+        assert.ok(jobsUsingXvfb >= 2, 'expected at least the CI build job and the publish build job to use xvfb-run');
+    });
+
+    test('no workflow runs apt itself: an unrelated failing source must not decide a step (#165)', () => {
+        for (const file of workflowFiles()) {
+            const text = stripFullLineComments(read(file));
+            assert.ok(
+                !/\bapt-get\b|\bapt\s+(?:install|update|upgrade)\b/.test(text),
+                `${path.basename(file)} must install packages through scripts/ci/install-linux-test-dependencies.mjs, not inline apt`
+            );
+        }
+        assert.ok(
+            fs.existsSync(path.join(repoRoot, 'scripts', 'ci', 'install-linux-test-dependencies.mjs')),
+            'the script the workflows call must exist'
+        );
+    });
 });

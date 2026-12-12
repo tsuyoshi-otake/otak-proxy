@@ -2772,3 +2772,169 @@ Auto: OFF から手動 fallback に入るのは、接続テストで応答が証
 - 前の 2 件（#158 と v3.2.22）の記録の「smoke 90 + 4」は、90 が `test:unit:parallel` の直列レーン（`scripts/run-unit-tests.mjs` の `serialBasenames`）で、smoke は 4 件。unit は並列レーンと直列レーン、smoke は別。
 - Open VSX は `files.sha256` で、保管しているパッケージの sha256 を返す。publish の artifact の sha256 と比べると、レジストリの中身が artifact そのものかを確かめられる（v3.2.23 で一致。rules.md に追記）。
 - `run_in_background` のコマンドの中で `&` を付けて起動した見張りは、外側のコマンドが終わった後も動いた（約 7 分、15 回）が、終了の通知は来ない。通知が要る待機は、ログの最終行を待つ別の background コマンドにする。
+
+## 2026-12-12 — #166 追跡している証拠ファイルが、生成した PC を名指ししていた（チェックアウトの絶対パス、temp、ユーザーのフォルダ、ホスト名）
+
+**Issue**: #166
+**PR**: #167（ブランチ `fix/166-redact-host-identity`、main `af22e89` から）
+**コミット**: `deef43d`（修正）。この記録は同じ PR の docs(memory) コミット
+**分担**: 調査、実装、テスト、PR は Claude Code（Sonnet 5.5）。採点は独立した検証役（rubric-verifier）。
+
+- 症状: `.kiro/specs/domain-verification-assurance/evidence/runs/latest/` の 19 ファイル（`tla.json`、`tla.md`、`tla/TLC-*.log` 10 本、`assurance-run.json`、`command-*.json` 4 本、`mutation.json`、`process-cleanup.json`）に、チェックアウトの絶対パス、temp ディレクトリ（長い綴りと 8.3 の綴り）、ユーザーのフォルダ、ホスト名が書かれていた。`design.md` と goal-loop の rubric にもローカルの絶対パスが 1 か所ずつあった。v3.2.23 のリリース前チェック（個人情報らしき文字列）で見つかり、リリースは止めずに #166 に切り出した。
+- 根本原因: 生成するスクリプト 8 本が、`process.cwd()`、`os.tmpdir()`、`os.hostname()`、TLC の起動コマンドをそのまま JSON とログに書き、「機械を特定する値を出さない」という書く側の契約がなかった。コミット済みのファイルだけを直しても、次の再生成で戻る。読む側（assurance のテスト、traceability）はパスもホスト名も使っていなかったので、書き換えで検証は壊れない。
+- 修正（書く直前に通す 1 か所を作った）:
+  - `scripts/assurance/redact-host-identity.mjs`（新規。assurance のスクリプトは `tsc` なしで走るので node 組み込みだけ）。チェックアウトを `<repo>`、temp を `<tmp>`、ホームと他のユーザーのフォルダを `<home>`、ホスト名を `<host>` に置き換える。既知のルートを長い順に先に置き換える（temp はホームの下にあるので `<home>` ではなく `<tmp>` になる）。そのあと一般則（ドライブ文字、`..` で始まる相対パス、`/home`、`/Users`、`/c/Users`）で、機械が知らないプロファイルも拾う。JSON のエスケープ済みテキスト（バックスラッシュが 2 つ）にも効く。冪等。セグメントが 2 未満のルート、4 文字未満のホスト名は対象にしない。
+  - 証拠のディレクトリに書くスクリプト 8 本（`run-tla`、`run-assurance`、`run-mutation`、`run-mocha`、`run-c2`、`cleanup-test-processes`、`run-adversarial-audit`、`verify-traceability`）が、書く直前の文字列をこの関数に通す。temp への書き込みは触らない。
+  - 既存の証拠 19 ファイルを同じ規則で 1 回だけ書き換えた（106 行、1 行ずつの置き換え。時刻、件数、判定、ハッシュは変えていない）。`design.md` と rubric は、絶対パスを書かない形にした。
+  - `src/test/hostIdentityLeak.test.ts`（新規）: 追跡している全テキストファイルを走査し、ユーザーのプロファイルのパスが `DELIBERATE`（理由つきの許可リスト）の外にあれば落とす。リストの各ファイルがまだ一致することも確かめる。コミット済みの証拠にはもっと厳しく、`C:\Program Files` を除くドライブつきの絶対パスを禁止し、`"host"` の値は `<host>` だけにする。
+  - `src/test/hostIdentityRedaction.test.ts`（新規）: 置き換えの 13 件と、本物の `run-tla.mjs` を偽の TLC で動かして、出力がチェックアウト、ホーム、temp、ホスト名を含まないことの確認 1 件。
+  - 意図して残したもの: `CHANGELOG.md` と `src/sync/FileWatcher.ts` の #24 の 8.3 短縮名の例（汎用のアカウント名。公開済みのリリースノートは書き換えない。CHANGELOG は VSIX にも入る）、作り物のパスを使うテスト 5 本。理由は `DELIBERATE` に書いた。履歴は書き換えていない。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| fail-before | 生成側に差し込んでいない状態で、`run-tla` のテストが、チェックアウトのパスを名指しして落ちた（配線後に通る）。何もしない置換に差し替えたコピーでは、`tla.json` がチェックアウトを名指しした |
+| ガードの変異 | ドキュメントにプロファイルのパス、証拠にドライブつきのパス、証拠に `<host>` 以外の host の値を足すと、それぞれガードが落ち、戻すとハッシュまで元に戻って通る |
+| 本物の生成器 | 本物の TLC（10 件とも pass、14 秒）で `run-tla.mjs` を一時の証拠ディレクトリに動かした。12 ファイルに機械を特定する文字列は 0。`tla.json` の構造は追跡しているものと同じ。差分は実行ごとの値（TLC の一時ディレクトリの接尾辞、JDK のパッチ、PID の行）と改行コード（追跡している証拠の spec のハッシュは CRLF のチェックアウトで取られたもの）だけ |
+| 最終の走査 | 追跡しているテキストファイル 678 本。プロファイルのパスは `DELIBERATE` の 7 ファイルだけ。チェックアウトのルート、ホスト名、temp は 0 ファイル |
+| `npm run lint` | exit 0 |
+| `npm run test:unit:parallel` | exit 0（並列 1658 passing / 5 pending、直列 90 passing） |
+| `npm run test:smoke` | exit 0（4 passing） |
+| 独立した検証役（rubric-verifier、10 項目） | 全部合格（10 項目: 変更範囲、新テスト 17 件、fail-before、全ての書き手に関門、追跡ファイルの走査、証拠の書き換えが 1 行ずつで冪等、本物の TLC、ドキュメントとコードの一致、lint と unit、触っていないものの確認）。最初の unit 実行では既存の `SyncPublishRetry`（#137）が 1 件 EPERM で落ち、単体と全体の再実行では通った |
+
+- 残るリスク:
+  - 並列の unit lane で、既存の `SyncPublishRetry`（「Failed publish retry (#137): a failed re-adoption after exhausted retries is retried by the periodic poll」）が 1 回だけ `EPERM: operation not permitted, rename`（Windows）で落ちた。単独では 10 件通り、全体の再実行でも通った。この変更は触っていないので、原因は調べていない。
+  - 実機で試したのはこの PC の形式（Windows のドライブつきパス、8.3、temp）だけ。macOS や Linux のホーム、空白を含むプロファイル名はテストの作り物で確かめた。空白を含むプロファイルのフォルダは、ホームの正確なパスで拾える場合だけ。
+  - ほかの実行系（`run-assurance`、`run-mutation`、`run-c2`、`run-mocha`）は、実際に再生成して比べていない。同じ 1 行の関門を通し、コミットされた結果をガードが見る。
+  - 履歴は書き換えていない。古いコミットには以前のパスが残る。
+- 範囲外: 履歴の書き換え。公開済みのリリースノートの編集。
+- Learning:
+  - 生成物の中の個人情報は、書く側に関門を置く。コミット済みのファイルを 1 回直しても、再生成で戻る。
+  - Bash ツールの `grep -E` に書いたバックスラッシュは半分に削られる。最初の走査は 14 ファイルしか拾わず、本当は 26 あった（`tla.json` と、`..` で始まる相対パスの形を取りこぼした）。区切りは文字クラスで書くか、node のテストに任せ、件数は別のパターンでも数えて突き合わせる（rules.md に追記）。
+  - 区切りのパターンを「1 個以上」にすると、JSON のエスケープ済みテキスト（バックスラッシュが 2 つ）にも同じ規則が効く。生成物は `.json` なので、これが無いと raw のファイルは拾えない。
+  - 新しいファイルは `git add` するまで `git ls-files` に出ない。`git ls-files` を使うガードのテストは、追加前だと「一致が消えた」と誤って読む。
+  - temp の綴りは長い形と 8.3 の形があり、`realpathSync.native` で両方が出る。どちらも同じ置換先にする。
+
+## 2026-12-12 — #166 PR #167 のレビュー指摘 3 件（JSON エスケープ直後のパス、ホスト名の置換、temp が 1 区間のマシン）
+
+**Issue**: #166
+**PR**: #167（ブランチ `fix/166-redact-host-identity`）
+**コミット**: `7671275`（修正）。この記録は同じ PR の docs(memory) コミット
+**分担**: 調査、実装、テスト、PR は Claude Code（Sonnet 5.5）。採点は独立した検証役（rubric-verifier）。
+
+- 症状: Codex が `deef43d` に 3 件のコメントを付けた（P1 が 1 件、P2 が 2 件）。3 件とも再現した。
+  - P2: `JSON.stringify` を通した出力の行頭にあるパス（`stderrTail` の改行の直後に、ドライブつきのプロファイルパスがある場合）が、そのユーザーのホームを既知のルートに入れても置換されず、`findProfilePaths` も拾わなかった。`run-mutation.mjs` が書く出力の末尾が当たる。
+  - P2: ホスト名が `true`・`null`・`unit` のマシンでは、`"passed": true` が `"passed": <host>` になって JSON が壊れ、`unit` は check の id まで書き換えて監査が「必須の check がない」と読む。
+  - P1: Linux の `/tmp` では `run-tla evidence` のテストが落ちる（`isRedactableRoot('/tmp')` は意図して false）。
+- 根本原因:
+  - P2（パス）: `JSON.stringify` は改行を `\` と `n` の 2 文字で書く。パスの始まりを「名前の途中でない」と判定する後読みが、その `n` を名前の最後の文字と読んだ。ガードは同じパターンを自前で持っていて、同じ盲点を持っていた（1 つの定義が 2 か所にあった）。
+  - P2（ホスト名）: ホスト名を、JSON のリテラルや id を区別せず、全文の単語として置換していた。普通の単語と同じ名前のマシンで壊れる。
+  - P1: テストが「このマシンの temp は置換できる」と仮定していた。unit lane（と CI）は `scripts/unit-worker-isolation.cjs` が TEMP を 2 区間以上のディレクトリに付け替えるので、1 区間の temp（Linux の `/tmp`、`D:\`）で落ちる条件が見えなかった。CI の unit lane では落ちない（PR #167 の CI は通っていた）ので、Codex の「CI を止める」は当たっていないが、mocha を直接動かすと落ちる点は本当だった。
+- 修正:
+  - `scripts/assurance/redact-host-identity.mjs`: パスの始まりの定義 `PATH_START` が、JSON のエスケープの終わり（`\n` `\r` `\t` `\b` `\f` `\uXXXX`）の直後も始まりとして認める。定義は 1 か所で、プロファイル規則、既知のルート、ドライブつきパスの 3 つが同じものを使う。`findDrivePaths` を新しく export した。
+  - 同じファイル: `"host"` フィールドは中身にかかわらず `<host>` にする。自由文のホスト名は、`isIdentifyingHostname`（4 文字以上で、数字・`_`・`.`・`-` のどれかを含む）が真のときだけ単語として置換する。`unit`・`true`・`null`・`runner`・`localhost` のような文字だけの名前は探さない（誰も特定せず、ファイルを壊す）。
+  - `src/test/hostIdentityLeak.test.ts`: ガードの自前のドライブパスの正規表現をやめ、module の `findDrivePaths` を呼ぶ。`DELIBERATE`（7 件）は変えていない。
+  - `src/test/hostIdentityRedaction.test.ts`: 新しいテスト 5 件（改行・CR LF・タブ・BS・FF・ESC のあとのパス、単語の途中の `\n` は始まりでない、普通の単語のホスト名、`host` フィールド、`findDrivePaths`）。`run-tla evidence` は子プロセスに `workDir` の下の temp を渡し、`<repo>` `<tmp>` の確認は `isRedactableRoot` が真のルートだけにした。
+  - `CLAUDE.md`: 境界の定義の持ち主、ホスト名の方針、テストが temp を置換できると仮定しないこと。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| fail-before（単体） | 旧 module（`a1e13d6`）で新しい redaction テストを走らせると 18 件中 4 件が落ちる（14 passing / 4 failing）。新しい module では 18 passing |
+| fail-before（再現スクリプト） | 36 項目のスクリプトを旧 module に当てると 21 項目が落ち、新しい module では全部通る |
+| fail-before（P1） | `a1e13d6` の redaction テスト全体を、隔離の preload なしで `TEMP=TMP=TMPDIR=D:\` にして走らせると `run-tla evidence` が 1 件落ちる（「still names D:\otak-proxy-redact-…」）。通常の環境と unit lane の隔離つきでは通る（14 passing）ので、手元でも CI でも見えなかった。修正後は 3 条件とも 19 passing |
+| ガード | 改行・タブの直後のプロファイルパスとドライブつきパスを、追跡ファイルと証拠に足すとガードが落ちる（変異 3 つとも検出、ファイルはハッシュまで元に戻した）。旧ガードの正規表現は同じ文字列で何も返さない |
+| 追跡ファイルの走査 | テキスト 678 本。旧規則だけが拾うもの 0、新規則だけが拾うもの 0。証拠のドライブつきパス 0、`host` の値は `<host>` だけ。証拠 148 本は新しい redactor の不動点（変わるファイル 0）。全追跡ファイルで変わるのは `DELIBERATE` の 7 本だけ |
+| 実機の temp での 22 件 | redaction と leak の 2 ファイルが、隔離の preload つき、`TEMP=D:\` で preload なし、通常の環境の 3 条件で 22 passing |
+| `npm run test:mvp` | exit 0（lint 0 件・unicode 678 files、unit 1663 passing / 5 pending（従来と同じ）+ 直列 90 passing、isolation 2 workers、smoke 4 passing） |
+| 独立した検証役（rubric-verifier、15 項目） | 全部合格（15 項目: 変更範囲、LF、P2 のパス境界（旧 module で 21 項目が落ちる）、P2 のホスト名、新しいテストが旧 module で 4 件落ちる、P1（旧ツリーは `TEMP=D:` で 1 件落ち、新ツリーは 3 条件とも 19 passing）、実クローンの 22 passing を 3 条件、ガードが自前のパターンを持たない、旧ガード正規表現の盲点、追跡ファイル 678 本の走査、証拠の不動点、lint とゲートのログ、ドキュメントとコードの一致、検証役が作った 26 件の入力で取りこぼし 0、後片付け）。指摘されたリスクは 1 つ: ゲートのログは作者の記録で、`test:mvp` 全体は独立して再実行していない |
+| CI（`e1490cf`） | unit lane の `tracked files carry no host identity` が 1 件落ちた。この記録の症状に書いた例のパス（ドライブつきのプロファイルパス）が、新しいガードに当たった。ガードは意図どおり動いた。記録のコミットのあとに unit lane を回さず、`lint:unicode` だけで push した。例を言葉に直し、unit lane を回し直した |
+| テストのプロセス | 検証役の実行後と自分の確認で、mocha / node / vscode-test のうちこのクローンに関わるものの残りなし（コマンドラインで照合）。一時ディレクトリの残りもなし |
+
+- 残るリスク:
+  - Linux では動かしていない。CI の unit lane は TEMP を付け替えるので、P1 の条件は CI でも観測できない。1 区間の temp は `D:\` で再現した（Linux の `/tmp` と同じ性質）。POSIX 側の新しい記述は PR の CI で確かめる。
+  - 文字だけのホスト名は、`host` フィールド以外の自由文では置換しない。そういう名前のマシンで作った証拠の自由文に名前が出ると残る。名前自体は誰も特定しないと見て受け入れた。
+  - 本物の TLC は今回は動かし直していない。コミット済みの証拠は新しい redactor の不動点で、redactor を通す位置は変えていない。
+  - 履歴は書き換えていない。
+- 範囲外: 履歴の書き換え。unit lane の TEMP の付け替えを 1 区間にして P1 を CI で観測できるようにすること（`scripts/unit-worker-isolation.cjs` の契約を変える）。
+- Learning:
+  - 「パスはどこで始まりどこで終わるか」は 1 か所（module）に置き、ガードはその関数を呼ぶ。同じ正規表現を 2 か所に持つと、同じ盲点が 2 か所に残り、片方だけ直しても CI が通ってしまう。
+  - `JSON.stringify` の後の文字列は素のテキストではない。改行は `\` と `n` の 2 文字、他の制御文字は `\uXXXX`。境界の規則を素のテキストだけでテストすると取りこぼすので、`JSON.stringify` を通した入力でも試す。
+  - 単語で置換する規則（ホスト名）は、ファイル形式の語（`true`、`null`、check の id）とぶつかる。フィールドで置換するか、1 台に固有だと分かる形（数字・`-`・`_`・`.`）のときだけ自由文を探す。
+  - unit lane は TEMP を 2 区間以上に付け替えるので、「temp が 1 区間のマシン」で落ちるテストを隠す。新しいテストは、隔離なしと `TEMP=TMP=TMPDIR=D:\` でも 1 回通してから push する。
+  - レビューの指摘は、主張全体ではなく、再現した条件で確かめる。P1 は「CI を止める」は外れ（CI は TEMP を隔離する）、「直接動かすと落ちる」は当たりだった。
+  - GNU tar（Git Bash）は `C:\…` を `host:path` と読む（`Cannot connect to C: resolve failed`）。アーカイブは stdin（`-f -`）で渡す。
+  - 記録（journal と rules）も、ガードが走査する追跡ファイルの 1 つ。例のパスをそのまま書くと、自分のガードに落ちる（`e1490cf` の CI で、症状の例に書いたドライブつきのプロファイルパスが当たった）。例は言葉で書く。記録のコミットのあとにも unit lane を回してから push する（検証役の採点も、修正のコミットまでで、記録のコミットは見ていなかった）。
+
+## 2026-12-12 — #165 `apt-get update` の失敗が xvfb のインストールを止めていた（v3.2.23 の公開が 1 回落ちた）
+
+**Issue**: #165
+**PR**: #168（ブランチ `ci/165-tolerate-apt-source-failure`。PR #162 のブランチ `ci/160-run-extension-host-lane`（`7df6dd4`）から積んだ）
+**コミット**: `34b27ff`（修正）。この記録は同じ PR の docs(memory) コミット
+**分担**: 調査、実装、テスト、PR は Claude Code（Sonnet 5.5）。採点は独立した検証役（rubric-verifier）。
+
+- 症状: v3.2.23 の公開ワークフロー（run 48794543242 の 1 回目）が、ビルドが始まる前の `Install Linux test dependencies` で落ちた。`apt-get update` が exit 100 で、`packages.microsoft.com/ubuntu/26.04/prod` の InRelease が 403（"no longer signed"）だった。`gh run rerun --failed` で再実行したら、リポジトリが応答を戻していて通った。
+- 根本原因: ステップが `sudo apt-get update && sudo apt-get install -y xvfb` の 1 本の連鎖だった。`&&` は update が失敗するとインストールを飛ばす。xvfb は Ubuntu のアーカイブにあり、落ちたのは使っていない Microsoft のリポジトリなのに、リリースを通すかどうかをそのリポジトリが決めていた。再実行は次の障害に対して何も直さない。同じ連鎖が `ci.yml`（#162 で 2 ジョブ）と `publish-vscode.yml` に 1 つずつコピーされていた。
+- 修正:
+  - `scripts/ci/install-linux-test-dependencies.mjs`（新規、node 組み込みだけ）。`apt-get update` が失敗したら `::warning::` を出し、runner にある索引のまま続ける。`apt-get install -y xvfb` が関門で、その終了コードがステップの終了コード。update も落ちていたときは、install の失敗メッセージに「索引が古い可能性」を添える。
+  - 3 か所（`ci.yml` の 2 ジョブ、`publish-vscode.yml` の build）が、インラインの連鎖をやめてこのスクリプトを呼ぶ。コピーがずれない。
+  - `src/test/installLinuxTestDependencies.test.ts`（新規 5 件）: 両方成功は無言。update 失敗は警告で install は走り、終了コードは 0。install 失敗はその終了コードで落ちる（100 と 7 を区別）。runner は `sudo apt-get …` を stdio 継承で呼ぶ。status が null や sudo 不在は 1 にして理由を出す。
+  - `releaseWorkflowPolicy.test.ts` に 2 件: `xvfb-run` を使うジョブごとに、最初の使用の前にこのスクリプトで入れる（#162 の後は 3 ジョブ）。ワークフローが apt を直接実行しない。既存の規則（`timeout-minutes`、SHA 固定の `uses:`、`persist-credentials: false`、`permissions: contents: read`）は触っていない。
+  - `CLAUDE.md` の Release Pipeline に 1 項目。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| fail-before（ワークフローのポリシー） | 3 か所を元のインライン連鎖に戻したコピーで、新しいポリシーテスト 2 件が落ちる。assert が最初の違反で止まるので、各メッセージは最初のジョブ（`ci.yml` の `test`）だけを名指す。戻さなければ 14 件（ポリシー 9、スクリプト 5）が通る。コミットメッセージの「3 件」は誤りで、実測は 2 件 |
+| fail-before（スクリプト） | 「update が落ちたら止まる」（`&&` の動き）に戻すと「update 失敗は警告」のテストが、install の失敗を 0 にすると「install 失敗は落とす」のテストが落ちる |
+| 実際の経路 | `PATH` を node のディレクトリだけにして実行: exit 1、`::warning` と `::error`、`spawnSync sudo ENOENT` の理由、スタックトレースなし |
+| `npm run test:mvp` | exit 0（lint、unit 並列 1661 passing / 5 pending、直列 90 passing、isolation OK、smoke 4 passing）。最初の実行は、別ブランチの `out/` が残って 1 件落ちた（下の Learning） |
+| 独立した検証役（rubric-verifier、13 項目） | 全部合格（範囲と積み方、3 か所の呼び出し、既存規則に触れていない、対象テスト、2 種類の fail-before、sudo なしの実行、スクリプトの安全性、lint と unit、CLAUDE.md、リリース副作用なし、実行系の後始末）。C5 の「全ジョブを名指す」は assert が最初の違反で止まるため部分的、C11 の根拠は誤計測だった（下の Learning）が、結論は全ファイル LF で正しい |
+
+- 残るリスク:
+  - 本物の失敗する `apt-get update` はホストのランナーでは起こせない。経路は、差し込んだランナーのユニットテストと、sudo なしのローカル実行で確かめた。実際に通るのは次のソース障害のとき。
+  - 壊れたソースが xvfb の索引まで壊していれば、install が落ちてステップも落ちる。意図どおり（関門は install）。エラーに「索引が古い可能性」を出す。
+  - 警告はジョブのログにしか出ない。壊れたソースを知らせる仕組みは作っていない。
+  - #162 に積んでいる。#162 がマージされるまで main には向けられない。マージ後に base を main に付け替える。
+- 範囲外: ランナーイメージの apt ソースの修正、xvfb 以外のパッケージ、#162 のマージ。
+- Learning:
+  - `A && B` は、A の失敗理由が B と無関係でも B を飛ばす。ゲートにしたいのは実際に必要な B で、A は準備に過ぎない。CI の準備の工程は、準備の失敗を警告にして、必要なものが入ったかで判定する。
+  - 外部の一時障害で落ちたジョブは、再実行で通っても原因が残る。再実行したら、同じ連鎖が他のワークフローにないかを探して、設計の穴として直す（v3.2.23 は `gh run rerun --failed` で凌いだ）。
+  - 既存の規則を 2 つ破って、時間を無駄にした。(1) rules.md の「ブランチを切り替えたら `rm -rf out`」（#108、#153）。#166 のブランチでビルドした `hostIdentityLeak.test.js` が残り、`test:mvp` が `ERR_MODULE_NOT_FOUND` で 1 回落ちた。`out/` を消して再実行したら exit 0。(2) rules.md の「Git Bash の `grep -c $'\r$'` は CR を数えられない」（#85）。このセッションで「CRLF を保った」と数えたのも、rubric の C11 に書いた数え方も同じ `grep` で、検証役は手順どおりに全ファイル LF の変更を「全 6 ファイル CRLF」と報告した。node で数え直したら、index も作業ツリーも全 LF（`git ls-files --eol` は `i/lf w/lf`、`core.autocrlf=false`）。rubric の Verify に `grep` での改行の数え方を書かない。
+  - 自分の数字は、報告の前に測り直す。PR とコミットメッセージに「3 件落ちる」と書いたが、実測は 2 件（ポリシーのテストが 2 本で、各 assert は最初の違反で止まる）。PR の本文は直した。コミットメッセージは push 済みなので、この記録で訂正する。
+
+## 2026-12-12 — #167・#162・#168・#164 を推奨順にマージした（競合は記録ファイルの追記同士だけ）
+
+**Issue**: #165（#168 のマージで閉じた）、#166（#167 で閉じた）、#160（#162 で閉じた）
+**PR**: #167（`a43a88d`）、#162（`99d33ee`）、#168（`b7159f9`）、#164（この記録の PR）
+**分担**: 競合の解決、マージ、確認は Claude Code（Sonnet 5.5）。マージはユーザーの指示（「推奨順で 4 件マージ」）。
+
+- 経緯: #167・#168・#164 は、`journal.md` と `rules.md` の同じ場所（末尾と、リリース節の終わり）に追記していた。1 本が入ると、残りは追記同士で競合する。#168 は #162 のブランチに積んであった。
+- 手順:
+  1. #167、#162 の順にマージ。どちらも head を `gh pr merge --match-head-commit` で固定し、merge commit にした（このリポジトリの慣例）。#167 のブランチは消した。#162 のブランチは CI セッションのものなので残した。
+  2. #168 の base を `gh pr edit 168 --base main` で付け替えた。付け替えて初めて、#167 との競合が見えた（`MERGEABLE` → `CONFLICTING`）。
+  3. #168 と #164 に main を取り込んだ。競合は、base が空の hunk（両方が追記しただけ）だけだった。解決スクリプトは base が空でない hunk を拒否する。空のものは、先に書いた作業を前にして両方残した（#168 は main の追加のあとに自分の追加、#164 は自分の追加のあとに main の追加。どちらも日付の順になる）。
+  4. push して CI が緑になってからマージ（#168 は `Lint, test and package` と `Extension host tests` の両方）。マージしたあとのブランチは、自分のものだけ消した。
+- 例外の承認: #164 の `rules.md` は、build が外部要因で落ちて publish の job が 1 つも動いていないときだけ `gh run rerun --failed` を許す例外を足す。報告で「#164 のマージは、この例外の承認になる」と伝えたうえで、ユーザーが 4 本のマージを指示した。
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| マージ前の予測 | #162・#164・#168 を #167 にマージした木（`git merge-tree --write-tree`）に、`hostIdentityLeak.test.ts` の 3 つの規則を当てた。3 本とも合格 |
+| ブランチ先端の走査 | 3 本とも 65 件。#167 が書き換える旧ファイルが原因で、マージ後の合否は分からない（上の予測が答え） |
+| 競合の解決後（#168） | 変更した 8 ファイルにプロファイルパスなし、`lint:unicode` 合格、競合マーカーなし |
+| #168 の CI（解決後の head `0744cca`） | `Lint, test and package` と `Extension host tests` が成功 |
+| main の CI（push） | #167 のマージ（`a43a88d`）は 126 秒、#162 のマージ（`99d33ee`）は 245 秒、#168 のマージ（`b7159f9`）は 114 秒で成功。#162 は #167 を取り込まずにマージしたので、2 回目が組み合わせの確認 |
+
+- 残るリスク:
+  - #167 への Codex の指摘 3 件は、修正が入っているが GitHub 上では resolve していない（画面の操作）。
+  - git の履歴には、#167 が消した旧パスが残る。履歴は書き換えていない。
+- 範囲外: リリース（タグは付けていない）、#162 のブランチの削除、履歴の書き換え。
+- Learning:
+  - 新しいガードが開いている他の PR を落とすかは、先端ではなく、ガード入りの ref にその PR をマージした木で調べる（rules.md に追記）。先端は、ガードが書き換えるファイルを持ったままなので、全部が落ちて見える。
+  - 新しい clone は、system の gitconfig の `core.autocrlf=true` で作業ツリーが CRLF になる。`\n` 前提の競合解決スクリプトが 0 件一致で止まった。`core.autocrlf false` にして作業ツリーを作り直してからやり直した（rules.md の clone の項に追記）。
+  - アプリの PR 状態のキャッシュは、実際の CI より遅れた（`Extension host tests` が完了したあとの読み取りでも pending 2）。マージの直前は、`gh pr view --json statusCheckRollup` を 1 回読んで、head の SHA と一緒に確かめた。

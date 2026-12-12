@@ -112,8 +112,10 @@ suite('ProxyRuntimeDiagnostics Test Suite', () => {
                 maskedVars: string[];
                 mutators: Record<string, { value: string }>;
             };
-            assert.deepStrictEqual(terminal.ownedVars, ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']);
-            assert.deepStrictEqual(terminal.maskedVars, ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY']);
+            // The report sorts names by code unit (Array#sort), so "S" (0x53) comes
+            // before "_" (0x5F) and HTTPS_PROXY precedes HTTP_PROXY.
+            assert.deepStrictEqual(terminal.ownedVars, ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY']);
+            assert.deepStrictEqual(terminal.maskedVars, ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY']);
             assert.strictEqual(terminal.mutators.NO_PROXY.value, '');
             assert.ok(!('noProxyConfigured' in terminal));
         } finally {

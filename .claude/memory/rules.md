@@ -49,6 +49,10 @@
   実行ごとのディレクトリに向けて最後に消すので、`os.tmpdir()` に直接作って消さないテストも unit lane では漏れが
   見えない。mocha を直接動かすと残る（PR #114 の repository モードのテストが `otak-iuc-repo-*` を 2 個残した。
   `makeDir` で suite の `workDir` の下に移し、mocha を直接動かす前後で数が変わらないことを確かめた）。
+  同じ仕組みは、テストが `os.tmpdir()` の形を仮定していることも隠す。unit lane の temp は 2 区間以上で、Linux の
+  `/tmp` や `D:\` は 1 区間（`isRedactableRoot` が false）。新しいテストは、隔離の preload なし
+  （`scripts/unit-worker-isolation.cjs` を付けない）で `TEMP=D:\ TMP=D:\ TMPDIR=D:\` にして 1 回通してから push する。
+  #166 の P1 は、Codex が Linux の `/tmp` で動かすまで見えなかった（CI の unit lane も隔離するので観測できない）。
 - **mocha を直接叩くときは `GIT_CONFIG_GLOBAL` / `NPM_CONFIG_USERCONFIG` を自分で設定する。**
   分離を用意しているのは `scripts/run-unit-tests.mjs` と `.vscode-test.mjs` の側であって
   mocha ではない。`npx mocha ...` を直に実行すると `GitConfigManager.test.ts` の
@@ -89,6 +93,8 @@
   main から作ったブランチの unit lane で失敗した（#108）。node で `out/**/*.js` と `src/**/*.ts` を突き合わせて探す。
   まとめて消すなら `rm -rf out`（`out` は gitignore 済み、`compile` が作り直す）。#152 のブランチのビルドが残った
   main で、`ProxyMonitor.noSystemProxyTest.test.js` が `setNoSystemProxyTest is not a function` で落ちた（#153）。
+  #166 のブランチでビルドした `hostIdentityLeak.test.js` が #165 のブランチに残り、`test:mvp` の unit lane が
+  `ERR_MODULE_NOT_FOUND` で 1 件落ちた。規則があったのに、切り替えた直後に `rm -rf out` から始めなかった（#165）。
 
 - **外部仕様の表（Unicode のプロパティなど）は、実物で両方向に確かめる。** 表が実物を覆うこと（漏れ 0）と、
   表のうちその性質を名乗る行が実物に含まれること（非該当 0）。Devin の下書きは Kaithi の記号（U+110BD〜U+110CD）と
@@ -472,6 +478,27 @@
   sha256 を返す。publish の artifact の sha256 と比べると、中身が artifact そのものかも確かめられる
   （v3.2.23 で一致）。
 
+- **リリース前の「ローカルのユーザーパス」の確認は `src/test/hostIdentityLeak.test.ts` に任せる。`git grep` を手で書かない。**
+  追跡しているテキストファイル全部を走査し、残ってよい一致は同じファイルの `DELIBERATE`（1 件ずつ理由つき）だけ。
+  新しい一致が出たら、そのパスを消すか、理由を書いて `DELIBERATE` に足す。
+  証拠を書き出すスクリプトを増やすときは、書く直前の文字列を `scripts/assurance/redact-host-identity.mjs` の
+  `redactHostIdentity` に通す（チェックアウト、temp、ホーム、ホスト名が `<repo>` `<tmp>` `<home>` `<host>` になる）。
+  コミット済みのファイルだけを直しても、次の再生成で戻る（#166）。
+  パスの始まりと終わりを知っているのは、この module だけ（`JSON.stringify` が改行を `\n`、制御文字を `\uXXXX` と書いた
+  直後も始まり）。ガードは `findProfilePaths` / `findDrivePaths` を呼び、自前の正規表現を持たない（PR #167: 同じ
+  パターンを 2 か所に持った結果、行頭のパスを 2 か所とも取りこぼした）。ホスト名は、`"host"` フィールドを常に `<host>`
+  にし、自由文は `isIdentifyingHostname`（4 文字以上で、数字・`_`・`.`・`-` を含む）のときだけ探す（`unit` `true` `null`
+  のマシン名で、JSON のリテラルと check の id が壊れる）。
+  journal.md と rules.md もこのガードの対象。例に実在の形のプロファイルパスを書かず、言葉で書く。記録のコミットのあとにも
+  unit lane を回してから push する（#167 の記録のコミットは、書いた例が自分のガードに当たって CI で落ちた）。
+
+- **ワークフローに `apt-get` を直書きしない。`update && install` の連鎖は、使っていないリポジトリの失敗でインストールを飛ばす。**
+  v3.2.23 の公開が、使っていない `packages.microsoft.com` の 403 で `apt-get update` が exit 100 になり、
+  Ubuntu のアーカイブにある xvfb のインストールが `&&` で飛ばされて落ちた（run 48794543242 の 1 回目、#165）。
+  `node scripts/ci/install-linux-test-dependencies.mjs` を呼ぶ: update の失敗は `::warning::`、`install -y xvfb` が関門。
+  `releaseWorkflowPolicy.test.ts` が、`xvfb-run` を使うジョブごとにこのスクリプトを最初の使用の前に呼ぶことと、
+  ワークフローに apt が直書きされないことを固定している。再実行で凌いだ障害は、同じ連鎖が他にないか探して設計から直す。
+
 ## 資格情報と URL
 
 - **SecretStorage の資格情報キーは、公開 URL の WHATWG href の sha256。保存する URL の綴りはキーに影響しない。**
@@ -654,7 +681,9 @@
   全 173 行が LF になった（#88）。CRLF のファイルは node で書き換え、CRLF 数と LF 数が一致することを確かめる。
 
 - **Git Bash の `grep -c $'\r$'` は CR を数えられない。** LF だけのファイルでも全行が一致した。
-  改行コードは node で `\r\n` と `\n` の数を数えて確かめる（#85）。
+  改行コードは node で `\r\n` と `\n` の数を数えて確かめる（#85）。`-P '\r$'` は text mode で CR が剥がれて 0 になる。
+  `tr -cd '\r' < file | wc -c` か `git ls-files --eol` でも数えられる。rubric の Verify に `grep` での数え方を書かない:
+  #165 の独立検証役は、手順どおりに全ファイル LF の変更を「全 6 ファイル CRLF」と報告した（`git ls-files --eol` は `i/lf w/lf`）。
 
 - **`rm -rf` を含む Bash コマンドは権限で拒否される。** テストの隔離ディレクトリは消さず、
   実行ごとに新しい名前（`iso-<版>-<時刻>` など）で作る（#88）。
@@ -699,3 +728,18 @@
 - **ネイティブの Windows プログラム（`gh.exe`、`node`）に渡すパスは `$(cygpath -m <path>)` の `C:/Users/...` の形にする。`MSYS_NO_PATHCONV=1` を `export` したシェルで `$HOME/...` や `/c/...` を渡さない。** 変換されず、ドライブ直下からの相対パスとして扱われ、`C:\c\Users\<account>\...` に書かれる（v3.2.23 の公開確認で `gh run download -D "$HOME/tmp/..."` が VSIX を `C:\c\Users\<account>\tmp\...` に書き、`-D` の先は空のままだった。自分で作った 1 ファイルだけを、中身を確かめてから消した。`C:\c` には 2026-10〜11 の日付の他セッションのファイルが前からあり、触っていない）。`MSYS_NO_PATHCONV=1` は、`git show origin/main:.github/...` のように `:` 付きの引数が壊れる git のコマンドにだけ、そのコマンドの前に付ける。
 
 - **`~/tmp` の新しい clone には git の identity がない（グローバルも未設定）。** `git commit` が `Author identity unknown` で止まる。共有のチェックアウトの `git config --get user.name` / `user.email` を、その clone の repo-local に設定する（v3.2.23）。
+  同じ clone は、system の gitconfig の `core.autocrlf=true` で作業ツリーが CRLF になる。`\n` 前提のスクリプト
+  （競合 hunk の解決など）が 0 件一致で止まったら、`git config core.autocrlf false` にして、
+  `rm .git/index && git reset --hard` で LF に作り直す（#168 の競合の解決）。
+
+- **Bash ツールの `grep -E` にバックスラッシュを書かない（半分に削られる）。** #166 の最初の走査は 14 ファイルしか拾わず、
+  本当は 26 あった（`tla.json` と、`..` で始まる相対パスの形を取りこぼした）。区切りは `[^[:alnum:]]{1,2}` のように
+  文字クラスで書くか、node のテストに任せる。件数は別のパターンでも数えて突き合わせる。
+
+- **GNU tar（Git Bash）は `C:\…` を `host:path` と読む（`tar: Cannot connect to C: resolve failed`）。** 一時的なアーカイブは
+  `-f -` で stdin から渡すか、`--force-local` を付ける（#167 の検証スクリプトで踏んだ）。
+
+- **新しいガードが、開いている他の PR を落とすかは、PR の先端ではなく、ガード入りの ref にその PR をマージした木で調べる。**
+  `git merge-tree --write-tree <ガード入りの ref> <PR の ref>` が、競合があっても木の OID を返す（競合した hunk は
+  両側の内容を含むので、検査は広めに出る）。その木にガードの規則を当てる。先端を走査すると、ガードが書き換える
+  ファイルを持ったままの PR が全部落ちて見える（#167 の後、#162・#164・#168 は先端で 65 件ずつ、マージした木では 0 件）。
