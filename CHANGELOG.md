@@ -1,5 +1,14 @@
 # Change Log
 
+## [3.2.25] - 2026-12-14
+
+### Fixed
+- Click the status bar again while Auto is checking the proxy to switch Off. Pending connection tests and retry delays are cancelled, so a slow or disconnected Wi-Fi network no longer holds up the switch. A late test result cannot turn Auto back on (#174).
+
+### Changed
+- The status bar shows when a check or retry is in progress. `Auto: Waiting` means monitoring is still active. The tooltip explains the next check and which settings changed or were kept (#174).
+- Independent updates to VS Code, Git, npm, pip and terminal settings now run in parallel. Switching Off still checks which settings belong to the extension before removing them (#174).
+
 ## [3.2.24] - 2026-12-13
 
 ### Fixed
