@@ -116,6 +116,23 @@ suite('ExtensionInitializer Connection Testing Integration', function() {
     });
 
     suite('Startup test flow', () => {
+        test('a fresh toggle verdict seeds the monitor without testing the same fallback again (#174)', async () => {
+            const url = 'http://fallback.example:3128';
+            const completedAt = Date.now();
+            mockStateManager.getState.resolves({
+                mode: ProxyMode.Auto, manualProxyUrl: url, autoModeOff: true,
+                lastTestTimestamp: completedAt, proxyReachable: false
+            });
+            initializer = createInitializer();
+            const monitor = initializer.initializeProxyMonitor();
+            const detect = sinon.spy(initializer, 'checkAndUpdateSystemProxy');
+            await initializer.startSystemProxyMonitoring({ url, startedAt: completedAt - 1000, completedAt });
+            sinon.assert.notCalled(detect);
+            assert.ok(monitor.getState().isActive);
+            assert.strictEqual(initializer.isStartupTestStillPending(), false);
+            await initializer.stopSystemProxyMonitoring();
+        });
+
         test('should mark startup test as pending when in Auto mode', async () => {
             const state: ProxyState = {
                 mode: ProxyMode.Auto,

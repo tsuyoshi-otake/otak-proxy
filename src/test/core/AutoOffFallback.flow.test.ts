@@ -288,6 +288,9 @@ suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
         assert.deepStrictEqual(enables(window.applies).map(apply => apply.url), [fallback]);
         assert.strictEqual(window.state().autoModeOff, false);
         assert.strictEqual(window.state().usingFallbackProxy, true);
+        assert.strictEqual(window.state().lastTestResult?.failureKind, 'authRequired');
+        assert.strictEqual(window.state().proxyReachable, true);
+        assert.ok(window.state().lastTestTimestamp);
     });
 
     test('a DNS failure proves nothing: the fallback is retested and Auto stays OFF (#97)', async () => {

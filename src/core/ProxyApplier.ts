@@ -34,7 +34,7 @@ import {
     showProxyDisabled,
     showProxyDisableUnverified
 } from './ProxyApplierNotifications';
-import { TargetOwnershipStore } from './TargetOwnershipStore';
+import { ApplyOwnership, ownershipForApply, TargetOwnershipStore } from './TargetOwnershipStore';
 import { hasProxyCredentials, removeProxyCredentials } from '../utils/ProxyStateSanitizer';
 import { isPerSchemeProxy } from '../config/DetectedProxyValue';
 import { splitCapabilityIssues, vscodeRemoteNotWritableIssue } from './ProxyTargetCapability';
@@ -141,6 +141,7 @@ export class ProxyApplier {
     }
 
     private async withOptionalProgress<T>(
+        enabled: boolean,
         options: ProxyApplyOptions | undefined,
         task: (reportStatus?: ProxyConfigStatusReporter) => Promise<T>
     ): Promise<T> {
@@ -150,7 +151,7 @@ export class ProxyApplier {
 
         const i18n = I18nManager.getInstance();
         return this.userNotifier.showProgressNotification(
-            i18n.t('progress.title.applyingSettings'),
+            i18n.t(enabled ? 'progress.title.applyingSettings' : 'progress.clearingProxySettings'),
             async progress => task(messageKey => {
                 progress.report({ message: i18n.t(messageKey) });
             }),
@@ -204,7 +205,9 @@ export class ProxyApplier {
         }
 
         if (!options?.silent) {
-            showProxyConfigured(proxyUrl, this.sanitizer, this.userNotifier);
+            if (!options?.suppressSuccess) {
+                showProxyConfigured(proxyUrl, this.sanitizer, this.userNotifier);
+            }
             // Only a split the targets cannot store warns; the bypass list is
             // advisory by design (system.bypass.notApplied) and has its own note.
             if (capabilityIssues.some(issue => issue.id.endsWith(SPLIT_NOT_REPRESENTABLE_SUFFIX))) {
@@ -231,7 +234,7 @@ export class ProxyApplier {
         }
         if (unverifiedTargetIds.length > 0) {
             showProxyDisableUnverified(this.userNotifier, unverifiedTargetIds);
-        } else if (!hasErrors) {
+        } else if (!hasErrors && !options?.suppressSuccess) {
             showProxyDisabled(this.userNotifier);
         }
     }
@@ -330,6 +333,7 @@ export class ProxyApplier {
         ];
         
         const results = await this.withOptionalProgress(
+            true,
             options,
             async reportStatus => this.updateTargets(
                 this.getApplyTargets(),
@@ -385,6 +389,7 @@ export class ProxyApplier {
         }
         
         const results = await this.withOptionalProgress(
+            false,
             options,
             async reportStatus => this.updateTargets(
                 this.getDisableTargets(),
@@ -461,16 +466,47 @@ export class ProxyApplier {
             terminalEnvSuccess: true
         };
 
-        for (const target of targets) {
-            reportStatus?.(this.getTargetProgressKey(target, enabled));
-            const targetResult = await this.updateTarget(
-                target,
-                enabled,
-                proxyUrl,
-                errorAggregator,
-                reportStatus,
-                applyOptions
-            );
+        // The plan is a fixed list: one writer per Git, VS Code, npm, pip and
+        // terminal. Each still performs its own inspect/write/verify in order.
+        // Ownership mutations are serialized by TargetOwnershipStore.
+        const targetErrors = targets.map(() => new ErrorAggregator());
+        const ownership = this.ownershipStore && ownershipForApply(this.ownershipStore);
+        const pending = new Map<ProxyConfigTarget, string>();
+        const updates = await Promise.allSettled(targets.map(async (target, index) => {
+            const onStatus = reportStatus && ((key: string) => {
+                pending.set(target, key);
+                reportStatus(key);
+            });
+            try {
+                onStatus?.(this.getTargetProgressKey(target, enabled));
+                return await this.updateTarget(
+                    target, enabled, proxyUrl, targetErrors[index], onStatus, applyOptions, ownership
+                );
+            } finally {
+                // Once a fast writer finishes, only show a still-active writer.
+                pending.delete(target);
+                const next = pending.values().next();
+                if (!next.done) {
+                    reportStatus?.(next.value);
+                }
+            }
+        }));
+
+        // Do not publish a partial result or release the apply lock while any
+        // writer is still active. Merge errors in plan order, even if the
+        // ownership store rejected after a successful external write.
+        for (const [index, target] of targets.entries()) {
+            const update = updates[index];
+            const targetResult: ProxyConfigTargetUpdateResult = update.status === 'fulfilled'
+                ? update.value
+                : { success: false, outcome: 'failed' };
+            if (update.status === 'rejected') {
+                const error = update.reason;
+                targetErrors[index].addError(target.name, error instanceof Error ? error.message : 'Unknown error');
+            }
+            for (const error of targetErrors[index].getErrors()) {
+                errorAggregator.addError(error.operation, error.error, error.errorType);
+            }
             const success = targetResult.success;
             if (targetResult.unverifiedTargetIds?.length) {
                 results.unverifiedTargetIds = [
@@ -513,7 +549,8 @@ export class ProxyApplier {
         proxyUrl: string,
         errorAggregator: ErrorAggregator,
         reportStatus?: ProxyConfigStatusReporter,
-        applyOptions?: ProxyApplyOptions
+        applyOptions?: ProxyApplyOptions,
+        ownership?: ApplyOwnership
     ): Promise<ProxyConfigTargetUpdateResult> {
         const options = { onStatus: reportStatus };
         // Before the ownership dispatch, so a skipped target is neither read nor
@@ -521,8 +558,8 @@ export class ProxyApplier {
         if (target.name === 'VSCode configuration' && !this.canWriteVSCodeUserSettings()) {
             return { success: true, outcome: 'skippedUnavailable' };
         }
-        if (!enabled && this.ownershipStore && target.ownership) {
-            return this.disableOwnedTarget(target, errorAggregator, options);
+        if (!enabled && ownership && target.ownership) {
+            return this.disableOwnedTarget(ownership, target, errorAggregator, options);
         }
 
         const splitTarget = enabled ? this.splitAwareTarget(target, applyOptions) : target;
@@ -533,15 +570,15 @@ export class ProxyApplier {
             errorAggregator,
             options
         );
-        if (enabled && this.ownershipStore && target.ownership) {
+        if (enabled && ownership && target.ownership) {
             if (result.outcome === 'configured') {
                 if (target.name === 'npm configuration' && this.isSplitApply(applyOptions)) {
-                    await this.markSplitNpmOwned(applyOptions!.httpUrl!, applyOptions!.httpsUrl!);
+                    await this.markSplitNpmOwned(ownership, applyOptions!.httpUrl!, applyOptions!.httpsUrl!);
                 } else {
-                    await this.markTargetOwned(target, proxyUrl);
+                    await this.markTargetOwned(ownership, target, proxyUrl);
                 }
             } else if (result.residualKeys && result.residualKeys.length > 0) {
-                await this.markResidualOwned(target, proxyUrl, result.residualKeys);
+                await this.markResidualOwned(ownership, target, proxyUrl, result.residualKeys);
             }
         }
         return result;
@@ -581,27 +618,27 @@ export class ProxyApplier {
         return target;
     }
 
-    private async markSplitNpmOwned(httpUrl: string, httpsUrl: string): Promise<void> {
+    private async markSplitNpmOwned(store: ApplyOwnership, httpUrl: string, httpsUrl: string): Promise<void> {
         const httpPublic = removeProxyCredentials(httpUrl) || httpUrl;
         const httpsPublic = removeProxyCredentials(httpsUrl) || httpsUrl;
-        await this.ownershipStore!.bootstrapFromSnapshot(httpPublic, [{
+        await store.bootstrapFromSnapshot(httpPublic, [{
             targetId: 'npm.user.proxy',
             targetHost: 'workspaceHost',
             value: httpPublic
         }], httpUrl);
-        await this.ownershipStore!.bootstrapFromSnapshot(httpsPublic, [{
+        await store.bootstrapFromSnapshot(httpsPublic, [{
             targetId: 'npm.user.https-proxy',
             targetHost: 'workspaceHost',
             value: httpsPublic
         }], httpsUrl);
     }
 
-    private async markTargetOwned(target: ProxyConfigTarget, proxyUrl: string): Promise<void> {
+    private async markTargetOwned(store: ApplyOwnership, target: ProxyConfigTarget, proxyUrl: string): Promise<void> {
         const publicUrl = removeProxyCredentials(proxyUrl) || proxyUrl;
         const applyIds = new Set(
             target.ownership!.applyTargetIds ?? target.ownership!.targets.map(entry => entry.targetId)
         );
-        await this.ownershipStore!.bootstrapFromSnapshot(
+        await store.bootstrapFromSnapshot(
             publicUrl,
             target.ownership!.targets
                 .filter(entry => applyIds.has(entry.targetId))
@@ -619,6 +656,7 @@ export class ProxyApplier {
     }
 
     private async markResidualOwned(
+        store: ApplyOwnership,
         target: ProxyConfigTarget,
         proxyUrl: string,
         residualKeys: readonly string[]
@@ -653,11 +691,12 @@ export class ProxyApplier {
             return;
         }
 
-        await this.ownershipStore!.bootstrapFromSnapshot(publicUrl, snapshots, proxyUrl);
+        await store.bootstrapFromSnapshot(publicUrl, snapshots, proxyUrl);
         Logger.warn(`${target.name} recorded ownership for residual keys: ${residualKeys.join(', ')}`);
     }
 
     private async disableOwnedTarget(
+        store: ApplyOwnership,
         target: ProxyConfigTarget,
         errorAggregator: ErrorAggregator,
         options: { onStatus?: ProxyConfigStatusReporter }
@@ -683,7 +722,7 @@ export class ProxyApplier {
         // Re-inspect + value-aware unset close the check-then-key-unset window.
         // Locks cannot serialize `git config` / `npm config` / settings.json
         // writers outside this process.
-        const firstPass = await this.classifyOwnedObservations(target.name, inspection.observations ?? []);
+        const firstPass = await this.classifyOwnedObservations(store, target.name, inspection.observations ?? []);
         const unverified = new Set(firstPass.unverified);
         if (firstPass.owned.length === 0) {
             return {
@@ -713,7 +752,7 @@ export class ProxyApplier {
             return { success: false, outcome: 'failed', errorType: confirmation.errorType };
         }
 
-        const confirmed = await this.classifyOwnedObservations(target.name, confirmation.observations ?? []);
+        const confirmed = await this.classifyOwnedObservations(store, target.name, confirmation.observations ?? []);
         confirmed.unverified.forEach(targetId => unverified.add(targetId));
         const preservedExternal = firstPass.preservedExternal || confirmed.preservedExternal ||
             inspection.externalValueLoaded === true || confirmation.externalValueLoaded === true;
@@ -752,6 +791,7 @@ export class ProxyApplier {
                 after.externalValueLoaded === true;
             if (after.status === 'available') {
                 const afterPass = await this.classifyOwnedObservations(
+                    store,
                     target.name,
                     after.observations ?? [],
                     { logPreserve: false }
@@ -765,7 +805,7 @@ export class ProxyApplier {
                 for (const request of confirmed.owned) {
                     const remaining = after.observations?.find(observation => observation.targetId === request.targetId);
                     if (!remaining?.value) {
-                        await this.ownershipStore!.remove(request.targetId);
+                        await store.remove(request.targetId);
                     }
                 }
             }
@@ -782,6 +822,7 @@ export class ProxyApplier {
     }
 
     private async classifyOwnedObservations(
+        store: ApplyOwnership,
         targetName: string,
         observations: readonly ProxyOwnershipObservation[],
         options: { logPreserve?: boolean } = {}
@@ -794,11 +835,11 @@ export class ProxyApplier {
             if (!observation.value) {
                 // An absent value is converged. Drop stale ownership so a future
                 // external value equal to an old proxy cannot be deleted by mistake.
-                await this.ownershipStore!.remove(observation.targetId);
+                await store.remove(observation.targetId);
                 continue;
             }
 
-            const verdict = await this.ownershipStore!.inspectOwnership(
+            const verdict = await store.inspectOwnership(
                 observation.targetId,
                 observation.value,
                 hasProxyCredentials(observation.value)

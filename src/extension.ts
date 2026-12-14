@@ -11,7 +11,7 @@ import * as vscode from 'vscode';
 import { AppliedPlanTracker } from './core/AppliedPlanTracker';
 import { proxyApplyPlanUrls, resolveProxyApplyOptions } from './core/ProxyApplyPlan';
 import { runProxyApplyAttempt } from './remediation/ProxyApplyAttempt';
-import { ProxyMode, ProxyState, stateRevision } from './core/types';
+import { ProxyActivity, ProxyMode, ProxyState, stateRevision } from './core/types';
 import { ProxyStateManager } from './core/ProxyStateManager';
 import { ProxyApplier } from './core/ProxyApplier';
 import { ExecutionContextDetector } from './diagnostics/ExecutionContextDetector';
@@ -197,7 +197,9 @@ function initializeCoreManagers(context: vscode.ExtensionContext, services: Core
         extensionContext: context,
         proxyStateManager,
         proxyApplier,
-        applyProxySettings: (url, enabled, options) => applyProxySafely(url, enabled, 'autoDetection', options),
+        // Detection and setup own the final, context-specific notification.
+        applyProxySettings: (url, enabled, options) =>
+            applyProxySafely(url, enabled, 'autoDetection', { ...options, suppressSuccess: true }),
         systemProxyDetector: services.systemProxyDetector,
         userNotifier: services.userNotifier,
         sanitizer: services.sanitizer,
@@ -228,10 +230,31 @@ async function applyProxySafely(
     return result.success;
 }
 
-function initializeStatusBar(context: vscode.ExtensionContext, services: CoreServices): void {
+function initializeStatusBar(context: vscode.ExtensionContext, services: CoreServices): (activity?: ProxyActivity) => void {
     statusBarManager = new StatusBarManager(context);
     statusBarManager.setMonitorProviders(proxyMonitor, services.proxyChangeLogger);
     initializer.setStatusBarUpdater((s) => statusBarManager.update(s));
+    const bar = statusBarManager;
+    const monitor = proxyMonitor;
+    let foreground: ProxyActivity | undefined;
+    let background: ProxyActivity | undefined;
+    const connectionActivity = (activity?: ProxyActivity) => {
+        background = activity;
+        if (!foreground) {
+            bar.setActivity(activity);
+        }
+    };
+    const refresh = () => bar.refresh();
+    monitor.on('connectionActivity', connectionActivity);
+    monitor.on('connectionScheduleChanged', refresh);
+    context.subscriptions.push({ dispose: () => {
+        monitor.off('connectionActivity', connectionActivity);
+        monitor.off('connectionScheduleChanged', refresh);
+    } });
+    return activity => {
+        foreground = activity;
+        bar.setActivity(foreground ?? background);
+    };
 }
 
 async function applyRemoteSyncState(
@@ -325,7 +348,11 @@ export function warnOnInvalidConfiguredProxyUrl(
     }
 }
 
-function registerExtensionCommands(context: vscode.ExtensionContext, services: CoreServices): void {
+function registerExtensionCommands(
+    context: vscode.ExtensionContext,
+    services: CoreServices,
+    setToggleActivity: (activity?: ProxyActivity) => void
+): void {
     createCommandRegistry({
         context,
         getProxyState: () => proxyStateManager.getState(),
@@ -338,10 +365,12 @@ function registerExtensionCommands(context: vscode.ExtensionContext, services: C
         publishProxyState: (_ctx, s) => publishProxyState(s),
         getActiveProxyUrl: (s) => proxyStateManager.getActiveProxyUrl(s),
         getNextMode: (mode) => proxyStateManager.getNextMode(mode),
-        applyProxySettings: (url, enabled) => applyProxySafely(url, enabled, 'manual', { showProgress: true }),
+        applyProxySettings: (url, enabled, _ctx, suppressSuccess) =>
+            applyProxySafely(url, enabled, 'manual', { showProgress: true, suppressSuccess }),
+        setToggleActivity,
         updateStatusBar: (s) => statusBarManager.update(s),
-        checkAndUpdateSystemProxy: async () => initializer.checkAndUpdateSystemProxy(),
-        startSystemProxyMonitoring: () => initializer.startSystemProxyMonitoring(),
+        checkAndUpdateSystemProxy: (_ctx, signal) => initializer.checkAndUpdateSystemProxy(signal),
+        startSystemProxyMonitoring: (_ctx, fallback, signal) => initializer.startSystemProxyMonitoring(fallback, signal),
         stopSystemProxyMonitoring: () => initializer.stopSystemProxyMonitoring(),
         userNotifier: {
             showSuccess: (key, params) => services.userNotifier.showSuccess(key, params),
@@ -349,8 +378,8 @@ function registerExtensionCommands(context: vscode.ExtensionContext, services: C
             showError: (key, suggestions) => services.userNotifier.showError(key, suggestions),
             showErrorWithDetails: (message, details, suggestions, params) =>
                 services.userNotifier.showErrorWithDetails(message, details, suggestions, params),
-            showProgressNotification: (title, task, cancellable) =>
-                services.userNotifier.showProgressNotification(title, task, cancellable)
+            showProgressNotification: (title, task, cancellable, onCancel) =>
+                services.userNotifier.showProgressNotification(title, task, cancellable, onCancel)
         },
         sanitizer: services.sanitizer,
         proxyMonitor,
@@ -530,11 +559,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const services = createCoreServices(context);
     initializeCoreManagers(context, services);
     initializeSync(context);
-    initializeStatusBar(context, services);
+    const setToggleActivity = initializeStatusBar(context, services);
 
     let state = await proxyStateManager.getState();
     warnOnInvalidConfiguredProxyUrl(services.config, services.sanitizer);
-    registerExtensionCommands(context, services);
+    registerExtensionCommands(context, services, setToggleActivity);
 
     statusBarManager.update(state);
     const generation = ++activationGeneration;

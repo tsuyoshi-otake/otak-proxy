@@ -8,7 +8,7 @@ import { detectSystemProxySettingsWithSource, proxyEndpointVerdict, type ProxyEn
 import { clearPendingThenPublish, newConvergencePendingToken } from './ApplyConvergence';
 import { InitializerContext } from './ExtensionInitializerTypes';
 import { commitUnlessStale, publishUnlessStale } from './GenerationFence';
-import { LogicalGeneration, captureLogicalGeneration, isStaleGeneration } from './LogicalGeneration';
+import { LogicalGeneration, captureLogicalGeneration, isStaleGeneration, sameLogicalIdentity } from './LogicalGeneration';
 import { applyProxyThroughContext } from './ProxyApplyInvoker';
 import { AppliedProxySource, ProxyMode, ProxyState, SystemProxyCheckOutcome } from './types';
 import { setRequiresAuthFromLiveUrls } from '../utils/ProxyStateSanitizer';
@@ -37,6 +37,7 @@ function fallbackEngages(state: ProxyState, verdict: ProxyEndpointVerdict): bool
 }
 
 export class SystemProxyUpdateService {
+    private toggleDetection?: Promise<ProxyDetectionWithSource>;
     constructor(
         private readonly context: InitializerContext,
         private readonly getConnectionTester: () => ProxyConnectionTester | null
@@ -45,8 +46,9 @@ export class SystemProxyUpdateService {
     /**
      * Check and update system proxy.
      */
-    async checkAndUpdateSystemProxy(): Promise<SystemProxyCheckOutcome> {
+    async checkAndUpdateSystemProxy(signal?: AbortSignal): Promise<SystemProxyCheckOutcome> {
         const stateBeforeDetection = await this.context.proxyStateManager.getState();
+        signal?.throwIfAborted();
 
         const now = Date.now();
         if (this.shouldSkipRecentNonAutoCheck(stateBeforeDetection, now)) {
@@ -54,7 +56,12 @@ export class SystemProxyUpdateService {
         }
 
         const started = captureLogicalGeneration(stateBeforeDetection);
-        const detected = await detectSystemProxySettingsWithSource();
+        // An OS query can outlive a cancelled toggle. Share just the in-flight
+        // read across repeated clicks, never its decision or a cached result.
+        const detected = await (signal
+            ? this.toggleDetection ??= detectSystemProxySettingsWithSource().finally(() => { this.toggleDetection = undefined; })
+            : detectSystemProxySettingsWithSource());
+        signal?.throwIfAborted();
         if (detected.kind === 'unknown') {
             // The query failed, so nothing is known: keep the stored proxy, the
             // fallback flags and the targets as they are, and do not stamp the
@@ -68,6 +75,7 @@ export class SystemProxyUpdateService {
         // newer toggle/sync decision owns finalization instead of being overwritten
         // by the stale pre-detection snapshot (#17, #27).
         const state = await this.context.proxyStateManager.getState();
+        signal?.throwIfAborted();
         if (isStaleGeneration(started, state)) {
             if (state.mode !== ProxyMode.Auto) {
                 await this.saveDetectedProxyForNonAutoMode(
@@ -83,7 +91,7 @@ export class SystemProxyUpdateService {
         state.systemProxyDetected = !!detectedProxy || isUnsupportedAutoConfig(detected);
 
         if (state.mode === ProxyMode.Auto) {
-            await this.updateAutoProxyState(started, state, detected, detectedSource);
+            await this.updateAutoProxyState(started, state, detected, detectedSource, signal);
             return 'completed';
         }
 
@@ -94,6 +102,9 @@ export class SystemProxyUpdateService {
     private shouldSkipRecentNonAutoCheck(state: ProxyState, now: number): boolean {
         return Boolean(
             state.mode !== ProxyMode.Auto &&
+            // The remembered fallback is not a system detection. Treating it
+            // as one would write it before the toggle's reachability check.
+            !state.usingFallbackProxy &&
             state.lastSystemProxyCheck &&
             (now - state.lastSystemProxyCheck) < 300000 &&
             state.autoProxyUrl
@@ -104,7 +115,8 @@ export class SystemProxyUpdateService {
         started: LogicalGeneration,
         state: ProxyState,
         detected: ProxyDetectionWithSource,
-        detectedSource: AppliedProxySource | undefined
+        detectedSource: AppliedProxySource | undefined,
+        signal?: AbortSignal
     ): Promise<void> {
         const previousProxy = state.autoProxyUrl;
         const previousSplitRouting = splitRoutingIdentity(state);
@@ -115,7 +127,8 @@ export class SystemProxyUpdateService {
         if (detectedProxy) {
             this.applyDetectedProxyState(state, detected, detectedSource);
         } else if (isUnsupportedAutoConfig(detected)) {
-            await this.applyUnsupportedAutoConfigState(state, detected);
+            await this.applyUnsupportedAutoConfigState(state, detected, signal);
+            signal?.throwIfAborted();
             if (!state.usingFallbackProxy) {
                 await this.saveAndPublishState(started, state);
                 this.notifyUnsupportedAutoConfig(state, previousKind);
@@ -124,7 +137,8 @@ export class SystemProxyUpdateService {
             }
         } else {
             this.clearAutoConfigMetadata(state);
-            await this.applyFallbackProxyState(state);
+            await this.applyFallbackProxyState(state, signal);
+            signal?.throwIfAborted();
         }
 
         if (
@@ -158,7 +172,8 @@ export class SystemProxyUpdateService {
 
     private async applyUnsupportedAutoConfigState(
         state: ProxyState,
-        detected: ProxyDetectionWithSource
+        detected: ProxyDetectionWithSource,
+        signal?: AbortSignal
     ): Promise<void> {
         state.systemProxyDetected = true;
         state.lastDetectionKind = detected.kind;
@@ -169,7 +184,7 @@ export class SystemProxyUpdateService {
         const config = vscode.workspace.getConfiguration('otakProxy');
         const fallbackEnabled = config.get<boolean>('enableFallback', true);
 
-        if (fallbackEnabled && state.manualProxyUrl && fallbackEngages(state, await this.testFallback(state.manualProxyUrl))) {
+        if (fallbackEnabled && state.manualProxyUrl && fallbackEngages(state, await this.testFallback(state.manualProxyUrl, signal))) {
             // The fallback taking over leaves Auto: OFF only on proof that it answers (#97, #158).
             state.autoModeOff = false;
             state.autoProxyUrl = state.manualProxyUrl;
@@ -238,7 +253,8 @@ export class SystemProxyUpdateService {
         // committed meanwhile is left to its owner (#135).
         await clearPendingThenPublish(this.context, 'detection', state, pendingToken);
         const published = await this.context.proxyStateManager.getState();
-        if (applied) {
+        if (applied && !published.convergencePending && !published.lastError && !published.applyBlocked &&
+            sameLogicalIdentity(captureLogicalGeneration(state), captureLogicalGeneration(published))) {
             this.notifyAutoProxyChange(state, previousProxy);
         }
         this.context.updateStatusBar?.(published);
@@ -299,6 +315,11 @@ export class SystemProxyUpdateService {
         detected: ProxyDetectionWithSource,
         detectedSource: AppliedProxySource | undefined
     ): Promise<void> {
+        if (state.usingFallbackProxy) {
+            state.autoProxyUrl = undefined;
+            state.usingFallbackProxy = false;
+            state.fallbackProxyUrl = undefined;
+        }
         if (isUnsupportedAutoConfig(detected)) {
             state.lastDetectionSource = detected.source ?? undefined;
             state.lastDetectionKind = detected.kind;
@@ -366,7 +387,7 @@ export class SystemProxyUpdateService {
      * Mutates `state` for 'engaged' and 'autoOff'. 'notConfigured' leaves it
      * untouched: each caller keeps its own no-fallback behavior.
      */
-    async resolveManualFallback(state: ProxyState): Promise<ManualFallbackOutcome> {
+    async resolveManualFallback(state: ProxyState, signal?: AbortSignal): Promise<ManualFallbackOutcome> {
         const config = vscode.workspace.getConfiguration('otakProxy');
         const fallbackEnabled = config.get<boolean>('enableFallback', true);
         const manualProxyUrl = state.manualProxyUrl;
@@ -375,7 +396,7 @@ export class SystemProxyUpdateService {
             return 'notConfigured';
         }
 
-        const verdict = await this.testFallback(manualProxyUrl);
+        const verdict = await this.testFallback(manualProxyUrl, signal);
         if (fallbackEngages(state, verdict)) {
             this.engageFallback(state, manualProxyUrl);
             return 'engaged';
@@ -419,8 +440,18 @@ export class SystemProxyUpdateService {
         const started = captureLogicalGeneration(state);
         const maskedUrl = this.context.sanitizer.maskPassword(fallbackUrl);
         Logger.log(`Retesting fallback proxy: ${maskedUrl}`);
-        const verdict = proxyEndpointVerdict(await connectionTester.testProxyAuto(fallbackUrl));
+        const result = await connectionTester.testProxyAuto(fallbackUrl);
+        const verdict = proxyEndpointVerdict(result);
+        // Retests bypass the monitor's normal test-complete event. Carry the
+        // fresh verdict into the recovery write, not the original refusal.
+        state.lastTestResult = result;
+        state.proxyReachable = verdict === 'alive';
+        state.lastTestTimestamp = result.timestamp ?? Date.now();
         if (!fallbackEngages(state, verdict)) {
+            // A failed retest changes no settings or persisted state.
+            if (!isStaleGeneration(started, await this.context.proxyStateManager.getState())) {
+                this.context.updateStatusBar?.(state);
+            }
             Logger.log(`Fallback proxy ${maskedUrl} not proven reachable (${verdict}) - Auto Mode stays OFF`);
             return true;
         }
@@ -459,8 +490,8 @@ export class SystemProxyUpdateService {
         Logger.log(`Using fallback proxy: ${this.context.sanitizer.maskPassword(manualProxyUrl)}`);
     }
 
-    private async applyFallbackProxyState(state: ProxyState): Promise<void> {
-        if (await this.resolveManualFallback(state) !== 'notConfigured') {
+    private async applyFallbackProxyState(state: ProxyState, signal?: AbortSignal): Promise<void> {
+        if (await this.resolveManualFallback(state, signal) !== 'notConfigured') {
             return;
         }
 
@@ -477,13 +508,16 @@ export class SystemProxyUpdateService {
      * What one test of the manual fallback proves. Without a connection tester
      * nothing can be tested, and nothing takes over: that counts as `unreachable`.
      */
-    private async testFallback(proxyUrl: string): Promise<ProxyEndpointVerdict> {
+    private async testFallback(proxyUrl: string, signal?: AbortSignal): Promise<ProxyEndpointVerdict> {
         const connectionTester = this.getConnectionTester();
         if (!connectionTester) {
             return 'unreachable';
         }
 
         Logger.log(`Testing fallback proxy: ${this.context.sanitizer.maskPassword(proxyUrl)}`);
-        return proxyEndpointVerdict(await connectionTester.testProxyAuto(proxyUrl));
+        const result = signal
+            ? await connectionTester.testProxyAuto(proxyUrl, { signal })
+            : await connectionTester.testProxyAuto(proxyUrl);
+        return proxyEndpointVerdict(result);
     }
 }

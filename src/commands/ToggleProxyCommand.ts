@@ -26,8 +26,7 @@ import { testProxyConnectionAuto } from '../utils/AutoProxyConnectionTest';
 import { CommandContext, CommandResult } from './types';
 import { OutputChannelManager } from '../errors/OutputChannelManager';
 import { setRequiresAuthFromLiveUrls } from '../utils/ProxyStateSanitizer';
-
-let toggleQueue: Promise<void> = Promise.resolve();
+import { enqueueToggle, ToggleTurn } from './ToggleQueue';
 
 // Guards against stacking duplicate prompts while a prior one is still
 // unanswered (e.g. the user toggles repeatedly without dismissing the
@@ -60,15 +59,30 @@ function setAutoModeOff(state: ProxyState): void {
 /**
  * The fallback is tested like every automatic path, so one refused attempt
  * during a network change does not turn Auto OFF (#150). Confirming an
- * unreachable proxy takes up to ~32 s, which the user waits through here:
- * the progress notification shows that the toggle is testing, not stuck.
+ * unreachable proxy takes up to ~32 s. Both the notification's Cancel and
+ * another status-bar click interrupt the same test, including its backoff.
  */
-async function testFallbackProxy(ctx: CommandContext, proxyUrl: string): Promise<ProxyTestResult> {
-    const testResult = await ctx.userNotifier.showProgressNotification(
-        I18nManager.getInstance().t('progress.title.testingProxy'),
-        () => testProxyConnectionAuto(proxyUrl)
+async function testFallbackProxy(ctx: CommandContext, proxyUrl: string, turn: ToggleTurn): Promise<ProxyTestResult> {
+    const i18n = I18nManager.getInstance();
+    return ctx.userNotifier.showProgressNotification(
+        i18n.t('progress.title.testingProxy'),
+        progress => testProxyConnectionAuto(proxyUrl, {
+            signal: turn.signal,
+            onRetry: (attempt, total, delayMs) => {
+                if (turn.signal.aborted) {
+                    return;
+                }
+                ctx.setToggleActivity?.({
+                    kind: 'retrying', attempt, total, retryAt: Date.now() + delayMs, cancellable: true
+                });
+                progress.report({ message: i18n.t('statusbar.retrying', {
+                    attempt: String(attempt), total: String(total)
+                }) });
+            }
+        }),
+        true,
+        () => turn.controller.abort()
     );
-    return testResult as ProxyTestResult;
 }
 
 async function promptForManualProxy(i18n: I18nManager): Promise<'configure' | 'skipToAuto' | 'cancel'> {
@@ -154,7 +168,8 @@ function applyReachableFallbackProxy(
 async function tryApplyManualFallback(
     ctx: CommandContext,
     state: ProxyState,
-    followUps: ToggleFollowUp[]
+    followUps: ToggleFollowUp[],
+    turn: ToggleTurn
 ): Promise<boolean> {
     const config = vscode.workspace.getConfiguration('otakProxy');
     const fallbackEnabled = config.get<boolean>('enableFallback', true);
@@ -164,10 +179,13 @@ async function tryApplyManualFallback(
         return false;
     }
 
-    const testResult = await testFallbackProxy(ctx, manualProxyUrl);
+    const startedAt = Date.now();
+    const testResult = await testFallbackProxy(ctx, manualProxyUrl, turn);
+    turn.signal.throwIfAborted();
     state.lastTestResult = testResult;
     state.proxyReachable = isProxyEndpointReachable(testResult);
     state.lastTestTimestamp = Date.now();
+    turn.fallback = { url: manualProxyUrl, startedAt, completedAt: state.lastTestTimestamp };
 
     if (isProxyEndpointReachable(testResult)) {
         applyReachableFallbackProxy(ctx, state, manualProxyUrl, followUps);
@@ -176,7 +194,8 @@ async function tryApplyManualFallback(
 
     Logger.warn(`Fallback proxy is not reachable: ${ctx.sanitizer.maskPassword(manualProxyUrl)}`);
     setAutoModeOff(state);
-    return false;
+    // The configured fallback will be retested. Do not prompt to set it up again.
+    return true;
 }
 
 async function promptForSystemProxySetup(i18n: I18nManager): Promise<'configure' | 'import' | 'cancel'> {
@@ -249,7 +268,8 @@ async function decideNextState(
     nextMode: ProxyMode,
     detectionRan: boolean,
     i18n: I18nManager,
-    followUps: ToggleFollowUp[]
+    followUps: ToggleFollowUp[],
+    turn: ToggleTurn
 ): Promise<void> {
     if (nextMode === ProxyMode.Manual && !decided.manualProxyUrl) {
         handleManualProxyMissing(decided, i18n, followUps);
@@ -262,7 +282,7 @@ async function decideNextState(
             return;
         }
 
-        if (await tryApplyManualFallback(ctx, decided, followUps)) {
+        if (await tryApplyManualFallback(ctx, decided, followUps, turn)) {
             return;
         }
 
@@ -315,27 +335,57 @@ async function failToggle(ctx: CommandContext): Promise<CommandResult> {
  * startSystemProxyMonitoring cannot publish a still-pending state to other
  * windows (#78).
  */
-async function applyCommittedToggle(ctx: CommandContext, committed: ProxyState, pendingToken?: string): Promise<boolean> {
+async function applyCommittedToggle(
+    ctx: CommandContext, committed: ProxyState, pendingToken: string, turn: ToggleTurn, followUps: ToggleFollowUp[]
+): Promise<boolean> {
     const newActiveUrl = ctx.getActiveProxyUrl(committed);
+    const enabling = committed.mode !== ProxyMode.Off && Boolean(newActiveUrl);
+    const convergence = toggleConvergenceContext(ctx);
+
+    // The second press may have arrived during the CAS itself. The queued
+    // removal owns the next commit. Never enable or publish an untried URL.
+    if (committed.mode === ProxyMode.Auto && turn.next) {
+        await clearPendingThenPublish({ proxyStateManager: convergence.proxyStateManager }, 'toggle', committed, pendingToken);
+        return true;
+    }
+    ctx.setToggleActivity?.({ kind: enabling ? 'applying' : 'clearing' });
 
     if (committed.mode === ProxyMode.Off) {
         await ctx.stopSystemProxyMonitoring();
     }
 
-    const applied = await ctx.applyProxySettings(
-        newActiveUrl,
-        committed.mode !== ProxyMode.Off && Boolean(newActiveUrl)
-    );
+    const applied = await ctx.applyProxySettings(newActiveUrl, enabling, true);
 
-    await clearPendingThenPublish(toggleConvergenceContext(ctx), 'toggle', committed, pendingToken);
+    await clearPendingThenPublish({
+        ...convergence,
+        publishProxyState: async state => {
+            if (!turn.next || committed.mode === ProxyMode.Off) {
+                await convergence.publishProxyState?.(state);
+            }
+        }
+    }, 'toggle', committed, pendingToken);
 
-    if (committed.mode === ProxyMode.Auto) {
-        await ctx.startSystemProxyMonitoring();
+    if (committed.mode === ProxyMode.Auto && !turn.next) {
+        await ctx.startSystemProxyMonitoring(turn.fallback, turn.signal);
     }
 
     // ProxyApplier records per-target success/failure in state. Refresh from that
     // authoritative result instead of presenting the pre-apply desired snapshot.
-    ctx.updateStatusBar(await ctx.getProxyState());
+    const latest = await ctx.getProxyState();
+    ctx.updateStatusBar(latest);
+    const outcomes = Object.values(latest.targetOutcomes ?? {});
+    if (applied && !turn.next && !latest.convergencePending && !latest.applyBlocked && !latest.lastError &&
+        !outcomes.includes('failed') && !outcomes.includes('ownershipUnverified') &&
+        sameLogicalIdentity(captureLogicalGeneration(committed), captureLogicalGeneration(latest))) {
+        if (latest.mode === ProxyMode.Off) {
+            ctx.userNotifier.showSuccess('message.proxyDisabled');
+        } else if (enabling && !latest.usingFallbackProxy && ctx.getActiveProxyUrl(latest) === newActiveUrl) {
+            ctx.userNotifier.showSuccess('message.proxyConfigured', { url: ctx.sanitizer.maskPassword(newActiveUrl) });
+        }
+        for (const followUp of followUps) {
+            followUp();
+        }
+    }
     return applied;
 }
 
@@ -368,8 +418,10 @@ async function runToggleRound(
     ctx: CommandContext,
     i18n: I18nManager,
     fromMode: ProxyMode,
-    nextMode: ProxyMode
+    nextMode: ProxyMode,
+    turn: ToggleTurn
 ): Promise<CommandResult | false> {
+    turn.fallback = undefined;
     let basis = await ctx.getProxyState();
     if (basis.mode !== fromMode) {
         return supersedeToggle(ctx, basis);
@@ -377,9 +429,9 @@ async function runToggleRound(
 
     // The toggle's own detection commits its results to the store; decide on
     // the state as it stands afterwards, not on a snapshot taken before.
-    const detectionRan = nextMode === ProxyMode.Auto && !basis.autoProxyUrl;
+    const detectionRan = nextMode === ProxyMode.Auto && (!basis.autoProxyUrl || basis.usingFallbackProxy === true);
     if (detectionRan) {
-        if (await ctx.checkAndUpdateSystemProxy() === 'detectionFailed') {
+        if (await turn.detect(ctx) === 'detectionFailed') {
             return failToggleOnDetectionFailure(ctx, i18n);
         }
         basis = await ctx.getProxyState();
@@ -390,7 +442,13 @@ async function runToggleRound(
 
     const decided = { ...basis };
     const followUps: ToggleFollowUp[] = [];
-    await decideNextState(ctx, decided, nextMode, detectionRan, i18n, followUps);
+    if (turn.checking) {
+        turn.signal.throwIfAborted();
+    }
+    await decideNextState(ctx, decided, nextMode, detectionRan, i18n, followUps, turn);
+    if (turn.checking) {
+        turn.signal.throwIfAborted();
+    }
 
     // One token for this round's flag, written by the same patch that lands
     // it: a patch that never lands wrote no token, so nothing needs
@@ -402,6 +460,7 @@ async function runToggleRound(
         convergencePendingToken: pendingToken
     };
     const basisGeneration = captureLogicalGeneration(basis);
+    turn.checking = false;
     const outcome = await commitDecidedPatch(
         toggleWriter(ctx),
         patch,
@@ -410,12 +469,7 @@ async function runToggleRound(
     );
 
     if (outcome.kind === 'committed') {
-        const applied = await applyCommittedToggle(ctx, outcome.state, pendingToken);
-        // Only the round whose commit landed runs its follow-ups; a moved or
-        // failed round's prompts and toasts are dropped with its decision.
-        for (const followUp of followUps) {
-            followUp();
-        }
+        const applied = await applyCommittedToggle(ctx, outcome.state, pendingToken, turn, followUps);
         return { success: applied };
     }
 
@@ -440,7 +494,7 @@ async function runToggleRound(
  * @param ctx - Command execution context
  * @returns CommandResult indicating success or failure
  */
-async function executeToggleProxyOnce(ctx: CommandContext): Promise<CommandResult> {
+async function executeToggleProxyOnce(ctx: CommandContext, turn: ToggleTurn): Promise<CommandResult> {
     try {
         const i18n = I18nManager.getInstance();
         // The toggle's intent is fixed by the first read: a re-decide round
@@ -450,13 +504,24 @@ async function executeToggleProxyOnce(ctx: CommandContext): Promise<CommandResul
         const fromMode = first.mode;
         const nextMode = ctx.getNextMode(fromMode);
         for (let round = 0; round < TOGGLE_MAX_ROUNDS; round++) {
-            const result = await runToggleRound(ctx, i18n, fromMode, nextMode);
+            if (fromMode === ProxyMode.Off && nextMode === ProxyMode.Auto) {
+                turn.beginCheck(ctx);
+                if (turn.signal.aborted) {
+                    return { success: true };
+                }
+            } else if (nextMode === ProxyMode.Off) {
+                ctx.setToggleActivity?.({ kind: 'clearing' });
+            }
+            const result = await runToggleRound(ctx, i18n, fromMode, nextMode, turn);
             if (result !== false) {
                 return result;
             }
         }
         return failToggle(ctx);
     } catch (error) {
+        if (turn.signal.aborted && error instanceof Error && error.name === 'AbortError') {
+            return { success: true };
+        }
         Logger.error('Toggle proxy command failed:', error);
         
         // Requirement 1.1, 3.3: Log detailed error to output channel
@@ -476,12 +541,5 @@ async function executeToggleProxyOnce(ctx: CommandContext): Promise<CommandResul
 }
 
 export function executeToggleProxy(ctx: CommandContext): Promise<CommandResult> {
-    const queuedResult = toggleQueue.then(
-        () => executeToggleProxyOnce(ctx),
-        () => executeToggleProxyOnce(ctx)
-    );
-
-    // Keep rapid command invocations from reading and applying stale state in parallel.
-    toggleQueue = queuedResult.then(() => undefined, () => undefined);
-    return queuedResult;
+    return enqueueToggle(ctx, executeToggleProxyOnce);
 }

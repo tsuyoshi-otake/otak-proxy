@@ -10,6 +10,23 @@ import { ProxyCredentialStore } from '../security/ProxyCredentialStore';
 
 const OWNERSHIP_KEY = 'otakProxy.v3.localTargetOwnership';
 
+/** Changes acknowledged during one locked apply, never shared across toggles. */
+type OwnershipChanges = Map<string, TargetOwnership | null>;
+
+export type ApplyOwnership = Pick<TargetOwnershipStore, 'bootstrapFromSnapshot' | 'remove' | 'inspectOwnership'>;
+
+/** A Memento read can briefly return an older snapshot after update resolves.
+ * Carry forward only this apply's acknowledged changes, not an old copy of
+ * other hosts' records. Ownership checks always read the actual store. */
+export function ownershipForApply(store: TargetOwnershipStore): ApplyOwnership {
+    const changes: OwnershipChanges = new Map();
+    return {
+        bootstrapFromSnapshot: (value, snapshots, full) => store.bootstrapFromSnapshot(value, snapshots, full, changes),
+        remove: id => store.remove(id, changes),
+        inspectOwnership: (id, value, secret) => store.inspectOwnership(id, value, secret)
+    };
+}
+
 export interface TargetSnapshot {
     targetId: string;
     targetHost: TargetHost;
@@ -63,6 +80,8 @@ export function currentHostScope(): string {
 }
 
 export class TargetOwnershipStore {
+    private writeQueue: Promise<void> = Promise.resolve();
+
     constructor(
         private readonly globalState: vscode.Memento,
         private readonly credentialStore: ProxyCredentialStore,
@@ -81,26 +100,66 @@ export class TargetOwnershipStore {
         return this.getAll()[this.recordKey(targetId)];
     }
 
-    async update(ownership: TargetOwnership): Promise<void> {
-        const all = this.getAll();
-        all[this.recordKey(ownership.targetId)] = ownership;
-        await this.globalState.update(OWNERSHIP_KEY, all);
+    // Parallel target writers share one Memento map and the first HMAC key.
+    // Serialize those operations only. A rejection belongs to that target
+    // and must not prevent another target from recording or dropping its key.
+    private serializeWrite<T>(write: () => Promise<T>): Promise<T> {
+        const result = this.writeQueue.then(write);
+        this.writeQueue = result.then(() => undefined, () => undefined);
+        return result;
     }
 
-    async remove(targetId: string): Promise<void> {
-        const all = this.getAll();
-        const key = this.recordKey(targetId);
-        if (!(key in all)) {
-            return;
-        }
-        delete all[key];
-        await this.globalState.update(OWNERSHIP_KEY, all);
+    update(ownership: TargetOwnership): Promise<void> {
+        return this.serializeWrite(() => this.writeRecord(ownership));
     }
 
-    async bootstrapFromSnapshot(
+    private forWrite(changes?: OwnershipChanges): Record<string, TargetOwnership> {
+        const records = { ...this.getAll() };
+        changes?.forEach((record, key) => {
+            if (record) {
+                records[key] = record;
+            } else {
+                delete records[key];
+            }
+        });
+        return records;
+    }
+
+    private async writeRecord(ownership: TargetOwnership, changes?: OwnershipChanges): Promise<void> {
+        const key = this.recordKey(ownership.targetId);
+        const records = this.forWrite(changes);
+        records[key] = ownership;
+        await this.globalState.update(OWNERSHIP_KEY, records);
+        changes?.set(key, ownership);
+    }
+
+    remove(targetId: string, changes?: OwnershipChanges): Promise<void> {
+        return this.serializeWrite(async () => {
+            const all = this.forWrite(changes);
+            const key = this.recordKey(targetId);
+            if (!(key in all)) {
+                return;
+            }
+            delete all[key];
+            await this.globalState.update(OWNERSHIP_KEY, all);
+            changes?.set(key, null);
+        });
+    }
+
+    bootstrapFromSnapshot(
         intendedPublicValue: string,
         snapshots: readonly TargetSnapshot[],
-        intendedFullValue?: string
+        intendedFullValue?: string,
+        changes: OwnershipChanges = new Map()
+    ): Promise<TargetOwnership[]> {
+        return this.serializeWrite(() => this.writeSnapshot(intendedPublicValue, snapshots, intendedFullValue, changes));
+    }
+
+    private async writeSnapshot(
+        intendedPublicValue: string,
+        snapshots: readonly TargetSnapshot[],
+        intendedFullValue: string | undefined,
+        changes: OwnershipChanges
     ): Promise<TargetOwnership[]> {
         const bootstrapped: TargetOwnership[] = [];
         const publicHash = publicFingerprint(intendedPublicValue);
@@ -110,13 +169,13 @@ export class TargetOwnershipStore {
 
         for (const snapshot of snapshots) {
             if (!snapshot.value || snapshot.value !== intendedPublicValue) {
-                await this.update({
+                await this.writeRecord({
                     targetId: snapshot.targetId,
                     targetHost: snapshot.targetHost,
                     owner: snapshot.owner ?? 'external',
                     lastObservedHash: snapshot.value ? publicFingerprint(snapshot.value) : undefined,
                     lastObservedAt: Date.now()
-                });
+                }, changes);
                 continue;
             }
 
@@ -131,7 +190,7 @@ export class TargetOwnershipStore {
                 lastObservedHash: publicHash,
                 lastObservedAt: Date.now()
             };
-            await this.update(ownership);
+            await this.writeRecord(ownership, changes);
             bootstrapped.push(ownership);
         }
 

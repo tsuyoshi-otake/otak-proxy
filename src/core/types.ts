@@ -33,6 +33,19 @@ export enum ProxyMode {
  */
 export type ProxyTestResult = TestResult;
 
+/** Window-local progress. Never persist or sync an in-flight operation. */
+export type ProxyActivity = (
+    | { kind: 'checking' | 'applying' | 'clearing' }
+    | { kind: 'retrying'; attempt: number; total: number; retryAt: number }
+) & { cancellable?: boolean };
+
+/** Only the toggle that just tested this exact fallback may seed monitoring. */
+export interface FallbackCheck {
+    url: string;
+    startedAt: number;
+    completedAt: number;
+}
+
 /**
  * Source that produced the currently applied Auto proxy URL.
  * Persisted so detection can tell its own VS Code `http.proxy` write apart
