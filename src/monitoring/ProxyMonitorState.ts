@@ -10,6 +10,8 @@ export interface MonitoringStatus {
     consecutiveFailures: number;
     currentProxy: string | null;
     detectionSource: string | null;
+    /** Estimated wall-clock time of the next automatic test, if one is scheduled. */
+    nextConnectionTestAt?: number;
 }
 
 /**

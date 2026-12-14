@@ -15,7 +15,7 @@
 import * as vscode from 'vscode';
 import { commitDecidedPatch } from './ApplyConvergence';
 import { captureLogicalGeneration } from './LogicalGeneration';
-import { ProxyMode, ProxyState, SystemProxyCheckOutcome } from './types';
+import { FallbackCheck, ProxyMode, ProxyState, SystemProxyCheckOutcome } from './types';
 import { ProxyMonitor, ProxyDetectionResult } from '../monitoring/ProxyMonitor';
 import type { ReachabilityChange } from '../monitoring/ProxyMonitorConnection';
 import { ProxyConnectionTester } from '../monitoring/ProxyConnectionTester';
@@ -121,6 +121,10 @@ export class ExtensionInitializer {
                         state => this.systemProxyUpdateService.resolveManualFallback(state)
                     );
                 } catch (error) {
+                    if (error instanceof Error && error.name === 'AbortError') {
+                        // stop() already cleared this lifecycle's pending report.
+                        return;
+                    }
                     // A report whose handler threw still gets an answer: count
                     // it not-adopted so the bounded re-report path decides on a
                     // fresh detection whether the state adopted it — an
@@ -192,7 +196,7 @@ export class ExtensionInitializer {
      * Start system proxy monitoring
      * Feature: auto-mode-proxy-testing - Runs startup connection test
      */
-    async startSystemProxyMonitoring(): Promise<void> {
+    async startSystemProxyMonitoring(fallback?: FallbackCheck, signal?: AbortSignal): Promise<void> {
         const stopRequests = this.monitoringStopRequests;
         const state = await this.context.proxyStateManager.getState();
 
@@ -203,7 +207,22 @@ export class ExtensionInitializer {
         }
 
         // If already running, don't reset startup flags or redo expensive work.
-        if (this.proxyMonitor?.getState().isActive) {
+        if (this.proxyMonitor?.getState().isActive || signal?.aborted || stopRequests !== this.monitoringStopRequests) {
+            return;
+        }
+
+        // A toggle already confirmed this exact fallback and applied (or
+        // cleared) it. Keep the evidence and schedule the next regular check.
+        // A concurrent edit or a different target requires fresh detection.
+        if (fallback && this.proxyMonitor && state.manualProxyUrl === fallback.url &&
+            state.lastTestTimestamp === fallback.completedAt &&
+            ((state.usingFallbackProxy && state.autoProxyUrl === fallback.url) ||
+                (state.autoModeOff && !state.autoProxyUrl))) {
+            this.startupTestState.isPending = false;
+            this.proxyMonitor.start({
+                fallbackTestedAt: fallback.startedAt,
+                fallbackActive: state.usingFallbackProxy === true
+            });
             return;
         }
 
@@ -220,20 +239,29 @@ export class ExtensionInitializer {
             latest => latest.mode === ProxyMode.Auto
         );
         if (outcome.kind === 'moved') {
+            this.startupTestState.isPending = false;
             return;
         }
         if (outcome.kind === 'exhausted') {
             Logger.warn('Could not reset proxyReachable before monitoring start (CAS exhausted); starting anyway');
         }
         // Check system proxy immediately using legacy method
-        await this.checkAndUpdateSystemProxy();
+        try {
+            await this.checkAndUpdateSystemProxy(signal);
+        } catch (error) {
+            this.startupTestState.isPending = false;
+            if (signal?.aborted && error instanceof Error && error.name === 'AbortError') {
+                return;
+            }
+            throw error;
+        }
 
         // The detection above can take seconds. A stop requested meanwhile
         // found the monitor not yet active and had nothing to stop, so this
         // start must not go on to start it; the mode is read again for a
         // switch to Off whose stop is still to come (#130).
         const latest = await this.context.proxyStateManager.getState();
-        if (stopRequests !== this.monitoringStopRequests || latest.mode !== ProxyMode.Auto) {
+        if (signal?.aborted || stopRequests !== this.monitoringStopRequests || latest.mode !== ProxyMode.Auto) {
             this.startupTestState.isPending = false;
             Logger.info('Monitoring start abandoned: monitoring was stopped or the mode left Auto during detection');
             return;
@@ -290,6 +318,7 @@ export class ExtensionInitializer {
      */
     async stopSystemProxyMonitoring(): Promise<void> {
         this.monitoringStopRequests++;
+        this.startupTestState.isPending = false;
         // Stop legacy interval if running
         if (this.systemProxyCheckInterval) {
             clearInterval(this.systemProxyCheckInterval);
@@ -310,8 +339,8 @@ export class ExtensionInitializer {
     /**
      * Check and update system proxy
      */
-    async checkAndUpdateSystemProxy(): Promise<SystemProxyCheckOutcome> {
-        return this.systemProxyUpdateService.checkAndUpdateSystemProxy();
+    async checkAndUpdateSystemProxy(signal?: AbortSignal): Promise<SystemProxyCheckOutcome> {
+        return this.systemProxyUpdateService.checkAndUpdateSystemProxy(signal);
     }
 
     /**

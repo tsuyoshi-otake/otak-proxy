@@ -12,7 +12,7 @@
  */
 
 import { Logger } from './Logger';
-import { getDefaultAutoTimeout, getDefaultTestUrls, testProxyConnectionParallel } from './ProxyConnectionTest';
+import { getDefaultAutoTimeout, getDefaultTestUrls, ProxyTestAbortError, testProxyConnectionParallel } from './ProxyConnectionTest';
 import { proxyEndpointVerdict } from './ProxyTestFailure';
 import { TestResult } from './ProxyTestTypes';
 import { sanitizeProxyUrl } from './ProxyUrlUtils';
@@ -40,6 +40,10 @@ export interface AutoConnectionTestOptions {
     readonly sleep?: (ms: number) => Promise<void>;
     /** A uniform random number in [0, 1). Default: Math.random. */
     readonly random?: () => number;
+    /** Abort a pending CONNECT or backoff. Cancellation rejects with AbortError. */
+    readonly signal?: AbortSignal;
+    /** Called before each backoff, with a one-based retest number and the jittered wait. */
+    readonly onRetry?: (attempt: number, total: number, delayMs: number) => void;
 }
 
 /**
@@ -60,10 +64,9 @@ export async function testProxyConnectionAuto(
 ): Promise<TestResult> {
     const delays = options.retestDelaysMs ?? UNREACHABLE_RETEST_DELAYS_MS;
     const jitter = options.jitter ?? UNREACHABLE_RETEST_JITTER;
-    const sleep = options.sleep ?? wait;
     const random = options.random ?? Math.random;
 
-    let result = await testOnce(proxyUrl);
+    let result = await testOnce(proxyUrl, options.signal);
     for (let retest = 1; retest <= delays.length; retest++) {
         if (proxyEndpointVerdict(result) !== 'unreachable') {
             return result;
@@ -71,8 +74,9 @@ export async function testProxyConnectionAuto(
 
         const waitMs = jitteredDelay(delays[retest - 1], jitter, random);
         Logger.log(`Proxy ${sanitizeProxyUrl(proxyUrl)} looks unreachable; retest ${retest} of ${delays.length} in ${waitMs} ms`);
-        await sleep(waitMs);
-        result = await testOnce(proxyUrl);
+        options.onRetry?.(retest, delays.length, waitMs);
+        await wait(waitMs, options);
+        result = await testOnce(proxyUrl, options.signal);
 
         const verdict = proxyEndpointVerdict(result);
         if (verdict !== 'unreachable') {
@@ -86,8 +90,16 @@ export async function testProxyConnectionAuto(
     return result;
 }
 
-function testOnce(proxyUrl: string): Promise<TestResult> {
-    return testProxyConnectionParallel(proxyUrl, getDefaultTestUrls(), getDefaultAutoTimeout());
+async function testOnce(proxyUrl: string, signal?: AbortSignal): Promise<TestResult> {
+    const args = [proxyUrl, getDefaultTestUrls(), getDefaultAutoTimeout()] as const;
+    if (!signal) {
+        return testProxyConnectionParallel(...args);
+    }
+    const result = await testProxyConnectionParallel(...args, signal);
+    if (signal.aborted) {
+        throw new ProxyTestAbortError();
+    }
+    return result;
 }
 
 /** `baseMs` moved by up to `jitter` either way; the clamp keeps the factor within 0-2. */
@@ -96,6 +108,30 @@ function jitteredDelay(baseMs: number, jitter: number, random: () => number): nu
     return Math.round(baseMs * (1 + spread * (2 * random() - 1)));
 }
 
-function wait(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
+async function wait(ms: number, { signal, sleep }: AutoConnectionTestOptions): Promise<void> {
+    if (signal?.aborted) {
+        throw new ProxyTestAbortError();
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+        await new Promise<void>((resolve, reject) => {
+            if (signal) {
+                onAbort = () => reject(new ProxyTestAbortError());
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+            if (sleep) {
+                // A test may supply a pending sleep. Observe its eventual
+                // result even when the caller has already cancelled the wait.
+                sleep(ms).then(resolve, reject);
+            } else {
+                timer = setTimeout(resolve, ms);
+            }
+        });
+    } finally {
+        clearTimeout(timer);
+        if (onAbort) {
+            signal?.removeEventListener('abort', onAbort);
+        }
+    }
 }

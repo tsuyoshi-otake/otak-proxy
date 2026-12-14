@@ -443,6 +443,20 @@ suite('SystemProxyUpdateService Tests', () => {
         sinon.assert.notCalled(notifyStub);
     });
 
+    test('Off never supplies a recently used fallback as a cached system proxy (#174)', async () => {
+        state.mode = ProxyMode.Off;
+        state.manualProxyUrl = state.fallbackProxyUrl = state.autoProxyUrl = 'http://fallback.example:3128';
+        state.usingFallbackProxy = true;
+        state.lastSystemProxyCheck = Date.now();
+        detectStub.resolves({ proxyUrl: null, source: null });
+        await service.checkAndUpdateSystemProxy(new AbortController().signal);
+        sinon.assert.calledOnce(detectStub);
+        assert.strictEqual(state.autoProxyUrl, undefined);
+        assert.strictEqual(state.usingFallbackProxy, false);
+        assert.strictEqual(state.manualProxyUrl, 'http://fallback.example:3128');
+        sinon.assert.notCalled(applyProxyStub);
+    });
+
     test('Non-Auto + no autoProxyUrl: detection runs even with recent timestamp', async () => {
         state.mode = ProxyMode.Off;
         state.lastSystemProxyCheck = Date.now() - 30_000;

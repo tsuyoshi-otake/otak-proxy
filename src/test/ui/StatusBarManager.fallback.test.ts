@@ -20,6 +20,7 @@ import * as fc from 'fast-check';
 import * as vscode from 'vscode';
 import { StatusBarManager } from '../../ui/StatusBarManager';
 import { ProxyMode, ProxyState } from '../../core/types';
+import { I18nManager } from '../../i18n/I18nManager';
 import { getPropertyTestRuns } from '../helpers';
 import { proxyUrlArb } from '../generators';
 
@@ -29,11 +30,13 @@ suite('StatusBarManager Fallback Display Tests', () => {
     let statusBarManager: StatusBarManager;
     let mockStatusBarItem: vscode.StatusBarItem;
     let statusBarTooltipEnabled: boolean;
+    let showUrl: boolean;
     let createStatusBarItemStub: sinon.SinonStub;
 
     setup(() => {
         sandbox = sinon.createSandbox();
         statusBarTooltipEnabled = true;
+        showUrl = true;
 
         // Create mock status bar item
         mockStatusBarItem = {
@@ -57,7 +60,7 @@ suite('StatusBarManager Fallback Display Tests', () => {
         sandbox.stub(vscode.workspace, 'getConfiguration').returns({
             get: (key: string, defaultValue?: unknown) => {
                 if (key === 'showProxyUrl') {
-                    return true;
+                    return showUrl;
                 }
 
                 if (key === 'statusBarTooltip') {
@@ -99,13 +102,92 @@ suite('StatusBarManager Fallback Display Tests', () => {
         sandbox.restore();
     });
 
+    suite('Switching and reconnecting (#174)', () => {
+        const tooltip = () => (mockStatusBarItem.tooltip as vscode.MarkdownString).value.replace(/&nbsp;/g, ' ');
+
+        setup(() => I18nManager.getInstance().initialize('en'));
+
+        test('keeps progress across updates and restores the latest state with its warning', () => {
+            statusBarManager.update({ mode: ProxyMode.Off });
+            statusBarManager.setActivity({ kind: 'checking', cancellable: true });
+            assert.strictEqual(mockStatusBarItem.text, '$(sync~spin) Checking proxy…');
+            assert.ok(tooltip().includes('Click to cancel and stay Off'));
+            assert.ok(tooltip().includes('command:otak-proxy.toggleProxy'));
+
+            const retryAt = Date.now() + 60000;
+            statusBarManager.setActivity({ kind: 'retrying', attempt: 2, total: 3, retryAt, cancellable: true });
+            statusBarManager.update({ mode: ProxyMode.Auto, autoModeOff: true });
+            assert.strictEqual(mockStatusBarItem.text, '$(sync~spin) Retrying 2/3');
+            assert.ok(tooltip().includes(new Date(retryAt).toLocaleTimeString()));
+            statusBarManager.setActivity(undefined);
+            assert.strictEqual(mockStatusBarItem.text, '$(clock) Auto: Waiting');
+            assert.ok(!tooltip().includes('Click to cancel'));
+
+            statusBarManager.setActivity({ kind: 'checking' });
+            assert.ok(tooltip().includes('Click to turn off the proxy'));
+            assert.ok(!tooltip().includes('Click to cancel'));
+            statusBarManager.setActivity({ kind: 'applying' });
+            assert.strictEqual(mockStatusBarItem.text, '$(sync~spin) Applying proxy…');
+            statusBarManager.setActivity({ kind: 'clearing' });
+            statusBarManager.update({ mode: ProxyMode.Off, targetOutcomes: { git: 'failed' } });
+            assert.strictEqual(mockStatusBarItem.text, '$(sync~spin) Turning off…');
+            statusBarManager.setActivity(undefined);
+            assert.strictEqual(mockStatusBarItem.text, '$(warning) Proxy: Off');
+            assert.ok(tooltip().includes('Failed · Git'));
+        });
+
+        test('shows safe connection results, target outcomes and a live estimate only while scheduled', () => {
+            let nextConnectionTestAt = Date.now() + 60000;
+            statusBarManager.setMonitorProviders({
+                getState: () => ({
+                    isActive: true, nextConnectionTestAt, consecutiveFailures: 0, currentProxy: null,
+                    lastCheckTime: null, lastSuccessTime: null, lastFailureTime: null, detectionSource: null
+                })
+            }, null);
+            const timestamp = Date.now() - 60000;
+            const url = 'http://user:private@not-for-display.example:8080';
+            const state: ProxyState = {
+                mode: ProxyMode.Auto, autoProxyUrl: url,
+                lastTestResult: {
+                    success: false, failureKind: 'authRequired', timestamp, proxyUrl: url,
+                    testUrls: [url], errors: [{ message: 'private', url }]
+                },
+                targetOutcomes: {
+                    vscode: 'configured', git: 'configured', npm: 'preservedExternal',
+                    pip: 'skippedUnavailable', terminalEnv: 'cleared'
+                }
+            };
+            showUrl = false;
+            statusBarManager.update(state);
+            assert.ok(tooltip().includes('Authentication required'));
+            assert.ok(tooltip().includes(new Date(timestamp).toLocaleTimeString()));
+            assert.ok(tooltip().includes(new Date(nextConnectionTestAt).toLocaleTimeString()));
+            assert.ok(tooltip().includes('Applied · VS Code, Git'));
+            assert.ok(tooltip().includes('External value kept · npm'));
+            assert.ok(tooltip().includes('Unavailable · pip'));
+            assert.ok(tooltip().includes('Cleared · Terminal'));
+            nextConnectionTestAt += 60000;
+            statusBarManager.refresh();
+            assert.ok(tooltip().includes(new Date(nextConnectionTestAt).toLocaleTimeString()));
+            assert.ok(!/private|not-for-display/.test(tooltip()));
+
+            statusBarManager.update({ ...state, usingFallbackProxy: true, fallbackProxyUrl: url });
+            assert.ok(!tooltip().includes('Next test'));
+            statusBarManager.update({ mode: ProxyMode.Off });
+            assert.ok(!tooltip().includes('Next test'));
+            statusBarTooltipEnabled = false;
+            statusBarManager.setActivity({ kind: 'checking', cancellable: true });
+            assert.strictEqual(mockStatusBarItem.tooltip, undefined);
+        });
+    });
+
     /**
      * Task 4.1: StatusBarManager update for fallback status display
      * Task 4.2: Unit tests for fallback status display
      * Validates: Requirements 2.2, 4.1, 4.2
      */
     suite('Task 4.1-4.2: Fallback Status Display', () => {
-        test('should display "Auto (OFF)" when autoModeOff is true', () => {
+        test('should display the Auto waiting state when autoModeOff is true', () => {
             const state: ProxyState = {
                 mode: ProxyMode.Auto,
                 autoModeOff: true,
@@ -114,10 +196,7 @@ suite('StatusBarManager Fallback Display Tests', () => {
 
             statusBarManager.update(state);
 
-            // The text should contain some indication of Auto OFF
-            // Actual format depends on i18n, but should indicate Auto mode with OFF state
-            assert.ok(mockStatusBarItem.text.includes('Auto') || mockStatusBarItem.text.includes('auto'),
-                `Status bar text should indicate Auto mode: ${mockStatusBarItem.text}`);
+            assert.strictEqual(mockStatusBarItem.text, `$(clock) ${I18nManager.getInstance().t('statusbar.autoOff')}`);
         });
 
         test('should display fallback indicator when usingFallbackProxy is true', () => {

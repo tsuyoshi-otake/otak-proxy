@@ -131,17 +131,23 @@ export async function handleProxyChanged(
         return committed === 'stale' ? outcomeOfDroppedReport(context, result) : 'settled';
     }
 
+    let applied = false;
     const saved = await saveApplyThenPublish(context, started, 'detection', state, async () => {
         // Nothing enables under Auto: OFF (#97). An engaged fallback was just
         // tested reachable and cleared it; an unreachable result set it.
         const shouldEnable = Boolean(state.autoProxyUrl) && state.autoModeOff !== true;
-        const applied = await applyProxyThroughContext(context, state.autoProxyUrl || '', shouldEnable);
-        context.updateStatusBar?.(await context.proxyStateManager.getState());
-        if (applied) {
-            notifyProxyChange(context, state, result, previousProxy, fallbackEngaged);
-        }
+        applied = await applyProxyThroughContext(context, state.autoProxyUrl || '', shouldEnable);
     });
-    return saved === 'stale' ? outcomeOfDroppedReport(context, result) : 'settled';
+    if (saved === 'stale') {
+        return outcomeOfDroppedReport(context, result);
+    }
+    const latest = await context.proxyStateManager.getState();
+    context.updateStatusBar?.(latest);
+    if (applied && latest.mode === ProxyMode.Auto && latest.autoProxyUrl === state.autoProxyUrl &&
+        !latest.convergencePending && !latest.lastError && !latest.applyBlocked) {
+        notifyProxyChange(context, state, result, previousProxy, fallbackEngaged);
+    }
+    return 'settled';
 }
 
 /**

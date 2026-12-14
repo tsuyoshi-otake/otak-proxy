@@ -82,6 +82,9 @@ export class ProxyMonitor extends EventEmitter {
     private logger: ProxyChangeLogger;
     private state: ProxyMonitorState;
     private pollingInterval?: NodeJS.Timeout;
+    private nextPollAt?: number;
+    private publishedTestAt?: number;
+    private connectionTests?: AbortController;
     private debounceTimer?: NodeJS.Timeout;
     private lastProxyUrl: string | null = null;
     // Per-scheme endpoints / bypass of the last successful detection. A change
@@ -117,7 +120,8 @@ export class ProxyMonitor extends EventEmitter {
             connectionTester,
             {
                 onTestComplete: (result) => this.emit('proxyTestComplete', result),
-                onReachabilityChanged: (data) => this.emit('proxyStateChanged', data)
+                onReachabilityChanged: (data) => this.emit('proxyStateChanged', data),
+                onScheduleChanged: () => this.notifyScheduleChange()
             },
             this.config
         );
@@ -141,7 +145,7 @@ export class ProxyMonitor extends EventEmitter {
      * Starts proxy monitoring
      * Sets up polling interval and connection test scheduler
      */
-    start(): void {
+    start(initial?: { fallbackTestedAt?: number; fallbackActive?: boolean }): void {
         if (this.state.getStatus().isActive) {
             return; // Already running
         }
@@ -149,10 +153,30 @@ export class ProxyMonitor extends EventEmitter {
         this.lifecycleEpoch++;
         this.rereports = 0;
         this.state.setActive(true);
+        const controller = new AbortController();
+        this.connectionTests = controller;
+        this.connectionState.tester?.setMonitoringContext?.({
+            signal: controller.signal,
+            onActivity: activity => {
+                if (!controller.signal.aborted) {
+                    this.emit('connectionActivity', activity);
+                }
+            }
+        });
+        // The toggle has already tested this fallback. Its result establishes
+        // the cadence, and a scheduler for a previous system proxy is stale.
+        if (initial?.fallbackTestedAt !== undefined) {
+            this.lastProxyUrl = null;
+            this.lastSplitRouting = detectionSplitRoutingIdentity({});
+            this.lastAutoConfig = 'none';
+            this.connectionState.lastConnectionTestAt = initial.fallbackTestedAt;
+            this.connectionState.waitingForFallback = !initial.fallbackActive;
+        }
         this.setupPolling();
         Logger.info('ProxyMonitor started');
 
         startConnectionSchedulerIfNeeded(this.connectionState, this.config, this.lastProxyUrl);
+        this.notifyScheduleChange();
     }
 
     /**
@@ -172,6 +196,12 @@ export class ProxyMonitor extends EventEmitter {
         this.clearDebounce();
         this.endPendingSleeps();
         stopConnectionScheduler(this.connectionState);
+        this.connectionState.tester?.setMonitoringContext?.(undefined);
+        this.connectionTests?.abort();
+        this.connectionTests = undefined;
+        this.connectionState.waitingForFallback = false;
+        this.emit('connectionActivity', undefined);
+        this.notifyScheduleChange();
         Logger.info('ProxyMonitor stopped');
     }
 
@@ -235,7 +265,11 @@ export class ProxyMonitor extends EventEmitter {
         this.config = deriveEffectiveProxyMonitorConfig(this.baseConfig, this.windowFocused);
 
         this.updatePollingInterval(oldConfig.pollingInterval);
-        handleConnectionConfigChange(this.connectionState, oldConfig, this.config, this.lastProxyUrl);
+        const active = this.state.getStatus().isActive;
+        handleConnectionConfigChange(this.connectionState, oldConfig, this.config, active ? this.lastProxyUrl : null);
+        if (active) {
+            this.notifyScheduleChange();
+        }
     }
 
     /**
@@ -244,7 +278,38 @@ export class ProxyMonitor extends EventEmitter {
      * @returns Current MonitoringStatus
      */
     getState(): MonitoringStatus {
-        return this.state.getStatus();
+        const status = this.state.getStatus();
+        const next = this.nextConnectionTestAt();
+        if (next !== undefined) {
+            status.nextConnectionTestAt = next;
+        }
+        return status;
+    }
+
+    private notifyScheduleChange(): void {
+        const next = this.nextConnectionTestAt();
+        if (this.publishedTestAt !== next) {
+            this.publishedTestAt = next;
+            this.emit('connectionScheduleChanged');
+        }
+    }
+
+    /** Inline tests run on the first debounced poll at or after the due time. */
+    private nextConnectionTestAt(): number | undefined {
+        const { scheduler, lastConnectionTestAt, waitingForFallback, tester } = this.connectionState;
+        if (this.nextPollAt === undefined || !this.config.enableConnectionTest) {
+            return undefined;
+        }
+        if (scheduler?.isActive()) {
+            return scheduler.getNextTestAt();
+        }
+        if (!((this.lastProxyUrl && tester) || (waitingForFallback && this.connectionState.noSystemProxyTest))) {
+            return undefined;
+        }
+        const first = this.nextPollAt + this.config.debounceDelay;
+        const due = lastConnectionTestAt === null ? first : lastConnectionTestAt + this.config.connectionTestInterval;
+        const interval = this.config.pollingInterval;
+        return first + Math.max(0, Math.ceil((due - first) / interval)) * interval;
     }
 
     /**
@@ -301,19 +366,31 @@ export class ProxyMonitor extends EventEmitter {
                     error: 'Check result discarded after lifecycle stop'
                 };
             }
-            await handleConnectionDetectionResult(
-                this.connectionState,
-                result,
-                trigger,
-                this.config,
-                this.lastProxyUrl,
-                this.state.getStatus().isActive,
-                this.reportedProxyChange(result)
-            );
+            const signal = this.connectionTests?.signal;
+            try {
+                await handleConnectionDetectionResult(
+                    this.connectionState,
+                    result,
+                    trigger,
+                    this.config,
+                    this.lastProxyUrl,
+                    this.state.getStatus().isActive,
+                    this.reportedProxyChange(result),
+                    signal
+                );
+            } catch (error) {
+                if (!signal?.aborted) {
+                    throw error;
+                }
+            }
+            if (!this.isCurrentLifecycle(epoch)) {
+                return { ...result, success: false, error: 'Check result discarded after lifecycle stop' };
+            }
             this.logCheckResult(result, trigger);
             this.emitProxyChangeIfNeeded(result, trigger);
             this.updateCheckState(result);
             this.emit('checkComplete', result);
+            this.notifyScheduleChange();
             return result;
 
         } finally {
@@ -532,7 +609,9 @@ export class ProxyMonitor extends EventEmitter {
      */
     private setupPolling(): void {
         this.clearPolling();
+        this.nextPollAt = Date.now() + this.config.pollingInterval;
         this.pollingInterval = setInterval(() => {
+            this.nextPollAt = Date.now() + this.config.pollingInterval;
             this.triggerCheck('polling');
         }, this.config.pollingInterval);
     }
@@ -541,6 +620,7 @@ export class ProxyMonitor extends EventEmitter {
      * Clears polling interval
      */
     private clearPolling(): void {
+        this.nextPollAt = undefined;
         if (this.pollingInterval) {
             clearInterval(this.pollingInterval);
             this.pollingInterval = undefined;

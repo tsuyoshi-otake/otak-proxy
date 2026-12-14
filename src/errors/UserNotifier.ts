@@ -190,7 +190,8 @@ export class UserNotifier {
     async showProgressNotification<T>(
         title: string,
         task: (progress: vscode.Progress<{ message?: string; increment?: number }>) => Promise<T>,
-        cancellable: boolean = false
+        cancellable: boolean = false,
+        onCancel?: () => void
     ): Promise<T> {
         return vscode.window.withProgress(
             {
@@ -198,7 +199,14 @@ export class UserNotifier {
                 title,
                 cancellable
             },
-            task
+            async (progress, token) => {
+                const subscription = onCancel && token?.onCancellationRequested(onCancel);
+                try {
+                    return await task(progress);
+                } finally {
+                    subscription?.dispose();
+                }
+            }
         );
     }
 

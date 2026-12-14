@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { ProxyMode } from '../../core/types';
+import { ProxyMode, ProxyState } from '../../core/types';
 import { I18nManager } from '../../i18n/I18nManager';
 import { getStatusBarDisplay } from '../../ui/StatusBarDisplay';
 import { InputSanitizer } from '../../validation/InputSanitizer';
@@ -18,6 +18,28 @@ suite('StatusBarDisplay convergence states', () => {
 
         assert.ok(display.text.startsWith('$(sync)'));
         assert.ok(!display.text.includes('~spin'));
+    });
+
+    test('a check mark belongs to a verified active proxy only (#174)', () => {
+        const url = 'http://proxy.example:8080';
+        const verified: ProxyState = {
+            mode: ProxyMode.Auto,
+            autoProxyUrl: url,
+            proxyReachable: true,
+            lastTestResult: { success: true, testUrls: [], errors: [], proxyUrl: `${url}/` }
+        };
+        const display = (patch: Partial<ProxyState>) =>
+            getStatusBarDisplay({ ...verified, ...patch }, false, i18n, sanitizer).text;
+        assert.strictEqual(display({}), '$(check) Auto: Configured');
+        assert.ok(display({ usingFallbackProxy: true, fallbackProxyUrl: url }).startsWith('$(check)'));
+        assert.ok(display({ autoProxyUrl: 'http://new.example:8888' }).startsWith('$(sync)'));
+        assert.ok(display({ convergencePending: true }).startsWith('$(sync)'));
+        assert.ok(display({ proxyReachable: undefined }).startsWith('$(sync)'));
+        assert.ok(display({
+            lastTestResult: { success: false, failureKind: 'authRequired', testUrls: [], errors: [], proxyUrl: url }
+        }).startsWith('$(sync)'));
+        assert.ok(display({ targetOutcomes: { npm: 'failed' } }).startsWith('$(warning)'));
+        assert.strictEqual(display({ autoModeOff: true }), '$(clock) Auto: Waiting');
     });
 
     test('does not expose a username-only token in text or tooltip', () => {

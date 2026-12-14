@@ -181,30 +181,43 @@ export function getDefaultAutoTimeout(): number {
     return DEFAULT_AUTO_TIMEOUT;
 }
 
+/** A cancelled check supplies no evidence for a change in reachability. */
+export class ProxyTestAbortError extends Error {
+    constructor() {
+        super('Proxy connection test cancelled');
+        this.name = 'AbortError';
+    }
+}
+
 /**
- * Tests proxy connection in parallel with multiple test URLs.
- * Uses Promise.race() to complete as soon as any URL succeeds.
+ * Tests proxy connection in parallel, completing as soon as any URL succeeds.
  *
  * @param proxyUrl - The proxy URL to test
  * @param testUrls - Array of URLs to test through the proxy
  * @param timeout - Timeout in milliseconds for each test
+ * @param signal - Cancels all outstanding CONNECTs and rejects with AbortError.
  * @returns Object with success status and test details including proxyUrl, timestamp, and duration
  */
 export async function testProxyConnectionParallel(
     proxyUrl: string,
     testUrls: string[],
-    timeout: number
+    timeout: number,
+    signal?: AbortSignal
 ): Promise<TestResult> {
+    if (signal?.aborted) {
+        throw new ProxyTestAbortError();
+    }
     const startTime = Date.now();
     const errors: TestUrlError[] = [];
+    const connections: ProxyConnectHandle[] = [];
+    let overallTimer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    let settled = false;
 
     try {
         const proxyParsed = new URL(proxyUrl);
 
-        const connections: ProxyConnectHandle[] = [];
-        let settled = false;
         let completedCount = 0;
-        let overallTimer: ReturnType<typeof setTimeout> | null = null;
         let proxyConnected = false;
         const markProxyConnected = () => {
             proxyConnected = true;
@@ -224,38 +237,30 @@ export async function testProxyConnectionParallel(
             };
         };
 
-        const destroyOutstanding = () => {
-            for (const connection of connections) {
-                connection.cancel();
-            }
-        };
-
-        const done = (result: Omit<TestResult, 'timestamp' | 'duration'>): TestResult => {
-            if (settled) {
-                return finalize(result);
-            }
-            settled = true;
-            if (overallTimer) {
-                clearTimeout(overallTimer);
-                overallTimer = null;
-            }
-            destroyOutstanding();
-            return finalize(result);
-        };
-
-        const successPromise = new Promise<TestResult>((resolve) => {
+        return await new Promise<TestResult>((resolve, reject) => {
             const totalTests = testUrls.length;
 
-            const resolveIfAllDone = () => {
-                if (completedCount === totalTests && !settled) {
-                    resolve(done({
-                        success: false,
-                        proxyUrl,
-                        testUrls,
-                        errors
-                    }));
-                }
+            const done = (success: boolean) => {
+                settled = true;
+                resolve(finalize({ success, proxyUrl, testUrls, errors }));
             };
+
+            if (signal) {
+                onAbort = () => {
+                    settled = true;
+                    reject(new ProxyTestAbortError());
+                };
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
+
+            overallTimer = setTimeout(() => {
+                errors.push({
+                    url: 'All tests',
+                    message: `Overall timeout (${timeout}ms)`,
+                    failureKind: 'timeout'
+                });
+                done(false);
+            }, timeout + 500);
 
             const onTestResult = (
                 testUrl: string,
@@ -271,12 +276,7 @@ export async function testProxyConnectionParallel(
                 completedCount++;
 
                 if (success) {
-                    resolve(done({
-                        success: true,
-                        proxyUrl,
-                        testUrls,
-                        errors
-                    }));
+                    done(true);
                     return;
                 }
 
@@ -289,10 +289,15 @@ export async function testProxyConnectionParallel(
                     errors.push({ url: testUrl, message: error, failureKind });
                 }
 
-                resolveIfAllDone();
+                if (completedCount === totalTests) {
+                    done(false);
+                }
             };
 
             for (const testUrl of testUrls) {
+                if (settled) {
+                    break;
+                }
                 try {
                     const testParsed = new URL(testUrl);
                     const requestOptions = buildConnectRequestOptions(proxyParsed, testParsed, timeout);
@@ -337,27 +342,10 @@ export async function testProxyConnectionParallel(
             }
         });
 
-        const timeoutPromise = new Promise<TestResult>((resolve) => {
-            overallTimer = setTimeout(() => {
-                if (settled) {
-                    return;
-                }
-                errors.push({
-                    url: 'All tests',
-                    message: `Overall timeout (${timeout}ms)`,
-                    failureKind: 'timeout'
-                });
-                resolve(done({
-                    success: false,
-                    proxyUrl,
-                    testUrls,
-                    errors
-                }));
-            }, timeout + 500);
-        });
-
-        return await Promise.race([successPromise, timeoutPromise]);
     } catch (error) {
+        if (error instanceof ProxyTestAbortError) {
+            throw error;
+        }
         const errorMsg = error instanceof Error ? error.message : 'Unknown error';
         Logger.error('Proxy parallel test error:', errorMsg);
         errors.push({
@@ -374,5 +362,16 @@ export async function testProxyConnectionParallel(
             duration: Date.now() - startTime,
             ...summarizeFailedProxyTest(errors, testUrls)
         };
+    } finally {
+        // Mark the round finished before cancelling sockets: each cancelled
+        // handle rejects, but those late errors must never affect the verdict.
+        settled = true;
+        clearTimeout(overallTimer);
+        if (onAbort) {
+            signal?.removeEventListener('abort', onAbort);
+        }
+        for (const connection of connections) {
+            connection.cancel();
+        }
     }
 }
