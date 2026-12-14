@@ -419,6 +419,12 @@
   （`.github/workflows/ci.yml`、Linux）でも走る。タグを打つ前にローカルでも通す。VS Code host の全件
   (`npm test`) は gate ではない。
 
+- **タグを push する前に、publish の最初の関門をローカルで予行演習する。** タグの push は取り消せない。
+  `git fetch origin main` のあと、ローカルの annotated タグと同じ値を渡して `scripts/release/check-release-ref.mjs`
+  を走らせる: `GITHUB_REF=refs/tags/v<版> GITHUB_REF_TYPE=tag GITHUB_SHA=<merge コミットの sha> node scripts/release/check-release-ref.mjs`。
+  `Release ref OK: tag v<版> on <sha> is reachable from origin/main.` が出れば、build job の最初の関門と同じ判定を通っている。
+  v3.2.24 は push の前にこれを通し、publish の build は 1 回目で通った（4 ジョブ全部 success、run 48995952997）。
+
 - **公開のゲートは、確かめなかったものを通さない。** 中身を見ずに飛ばす判定は、攻撃者が選べない性質で行う。
   拡張子は選べるうえ、`require()` は `.json` / `.node` 以外の拡張子を JavaScript として読む。不可視文字のスキャナは
   中身のシグネチャで binary を判定し、飛ばしたものが `require()` で `SyntaxError` になることをテストで確かめる
@@ -455,7 +461,7 @@
   タグは annotated で `Release vX.Y.Z`。PR を main に merge してから main HEAD に打つ。
 
 - **`vsce publish` / `ovsx publish` の成功ログは「アップロード成功」であって「公開反映」ではない。**
-  実測で Open VSX 約 3〜6 分 / Marketplace 約 5〜9 分の遅延がある（v3.2.14 は約 7 分。v3.2.20 は workflow の完了から Open VSX 4〜6 分、Marketplace 6〜8.5 分。v3.2.22 は Open VSX 約 2 分、Marketplace 約 6 分。v3.2.23 は Open VSX 約 2 分、Marketplace 約 7 分）。
+  実測で Open VSX 約 3〜6 分 / Marketplace 約 5〜9 分の遅延がある（v3.2.14 は約 7 分。v3.2.20 は workflow の完了から Open VSX 4〜6 分、Marketplace 6〜8.5 分。v3.2.22 は Open VSX 約 2 分、Marketplace 約 6 分。v3.2.23 は Open VSX 約 2 分、Marketplace 約 7 分。v3.2.24 は publish の job の完了から Open VSX 約 5 分、Marketplace 約 6 分）。
   レジストリ API でバージョンが切り替わるまで「公開済み」と報告しない。
   Marketplace の判定は `https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery`（POST、
   `filterType: 7` に `<publisher>.<name>`）の `versions[0].version` で行う。版別アセット
@@ -466,6 +472,14 @@
   勤務先ドメインのメールアドレスのコミットが残っているが、書き換えには force push が要り、既存のタグと
   リリースが壊れる。VSIX には git 履歴が入らない。リリース前チェックでは、前回から新しい ID が増えていないか
   だけを確かめて報告し、書き換えの判断はもう求めない。新しい ID が増えていたら、それは新しい指摘として扱う。
+
+- **リリース前の個人情報らしき文字列の走査は、前回のタグからの追加行だけでなく、追跡している全ファイルにもかける。**
+  追加行の走査は、前から入っている項目を見ない。v3.2.24 の全体走査で、2026-04-25 のコミットから
+  `.vscode/settings.json` に入っている外部サービスの組織 ID（UUID）が 1 件見つかった。追加行の走査（v3.2.23..HEAD）には
+  出なかった。VSIX には入らない（`package.json` の `files` が許可リストで、パッケージの中でも確かめた）が、公開リポジトリの
+  履歴にはある。前から入っている項目は新しい一致ではないので、リリースは止めずにユーザーへ報告し、残す・消す・履歴ごと
+  消すの判断を求める（値は journal.md にも rules.md にも PR にも書かない。2026-12-13 時点で判断は出ていない）。
+  新しい項目が増えていたら、それは新しい指摘として扱う。
 
 - **README を変えたリリースは、レジストリが配信している README まで確認する。** 版の切り替わりだけでは足りない。
   Open VSX は `https://open-vsx.org/api/<publisher>/<name>/<version>` の `files.readme`。
@@ -498,6 +512,9 @@
   `node scripts/ci/install-linux-test-dependencies.mjs` を呼ぶ: update の失敗は `::warning::`、`install -y xvfb` が関門。
   `releaseWorkflowPolicy.test.ts` が、`xvfb-run` を使うジョブごとにこのスクリプトを最初の使用の前に呼ぶことと、
   ワークフローに apt が直書きされないことを固定している。再実行で凌いだ障害は、同じ連鎖が他にないか探して設計から直す。
+  v3.2.24 の publish（run 48995952997）の build が、publish workflow でこのスクリプトを使った最初の run だった。
+  `apt-get update` は `packages.microsoft.com` も含めて成功し（403 は再発しなかった）、`xvfb is already the newest version`
+  で通った。許容の経路（update 失敗 → `::warning::` → install）はこの run では動いておらず、その挙動の根拠は unit テストだけ。
 
 ## 資格情報と URL
 
@@ -659,6 +676,9 @@
 - **Bash ツールのヒアドキュメントはバックスラッシュを食う。**
   `<<'PY'` の中の `\n` / `\\` が壊れ、パッチスクリプトが無言で不一致になる。
   バックスラッシュを含むスクリプトは Write ツールでファイルに書いてから実行する。
+  使い捨てのヘルパーも同じ: v3.2.24 のリリース前の走査で、ヒアドキュメントに書いた走査スクリプトの正規表現が、
+  バックスラッシュが半分になって `SyntaxError: Invalid regular expression: missing /` で落ちた（Write ツールで書き直して通った）。
+  ルールは既にあったが、`## リリース` の節だけ読んで始めて見落とした。作業の最初に rules.md は節ではなく全体を読む。
 
 - **Devin のシェル経由のヒアドキュメント（`node <<'EOF'`）は非 ASCII を壊す。** 文字がコンソールの
   コードページ 932 を通り、16 ロケールのうち 15 個の翻訳が `?`、U+FFFD、ダイアクリティカルマークの欠落に
@@ -743,3 +763,10 @@
   `git merge-tree --write-tree <ガード入りの ref> <PR の ref>` が、競合があっても木の OID を返す（競合した hunk は
   両側の内容を含むので、検査は広めに出る）。その木にガードの規則を当てる。先端を走査すると、ガードが書き換える
   ファイルを持ったままの PR が全部落ちて見える（#167 の後、#162・#164・#168 は先端で 65 件ずつ、マージした木では 0 件）。
+
+- **PR でない run（main の push、タグの publish）の完了待ちは、`gh run watch` を 1 本だけバックグラウンドで走らせて終了の通知を待つ。** 自前の sleep ループや定期実行で状態を読まない。
+  `gh run watch <run-id> --repo <owner/repo> --exit-status -i 15 > /dev/null 2>&1; echo rc=$?` を `run_in_background` で起動する。run id は
+  `gh run list --workflow <ファイル> --limit 3 --json databaseId,headBranch` から選ぶ（タグの run は `headBranch` がタグ名）。
+  通知のあとに `gh run view <run-id> --json conclusion,jobs` を 1 回読んで、run と各 job の結論を確かめる（v3.2.24 の main の CI 48995643867 と
+  publish 48995952997 で、この形が完了を通知した）。CI ではないレジストリの反映待ちは、状態が変わった行だけを出す監視を 1 本張る
+  （30 秒間隔、上限 25 分。v3.2.24 は 2 回の通知で Open VSX と Marketplace の切り替えを検出した）。

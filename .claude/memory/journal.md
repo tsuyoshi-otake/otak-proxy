@@ -2938,3 +2938,58 @@ Auto: OFF から手動 fallback に入るのは、接続テストで応答が証
   - 新しいガードが開いている他の PR を落とすかは、先端ではなく、ガード入りの ref にその PR をマージした木で調べる（rules.md に追記）。先端は、ガードが書き換えるファイルを持ったままなので、全部が落ちて見える。
   - 新しい clone は、system の gitconfig の `core.autocrlf=true` で作業ツリーが CRLF になる。`\n` 前提の競合解決スクリプトが 0 件一致で止まった。`core.autocrlf false` にして作業ツリーを作り直してからやり直した（rules.md の clone の項に追記）。
   - アプリの PR 状態のキャッシュは、実際の CI より遅れた（`Extension host tests` が完了したあとの読み取りでも pending 2）。マージの直前は、`gh pr view --json statusCheckRollup` を 1 回読んで、head の SHA と一緒に確かめた。
+
+## 2026-12-13 — v3.2.24 リリース（#160 の「未対応の自動構成」の通知を公開）
+
+**Issue**: #169
+**PR**: #170（版上げ、merge `e40137c`）
+**タグ**: `v3.2.24`（annotated、`Release v3.2.24`、`e40137c` に打った）
+**分担**: 版上げの PR、マージ、タグ、GitHub Release、確認は Claude Code（Sonnet 5.5）。リリースはユーザーの指示（「v3.2.24 をリリース」）。公開後の検証は rubric-verifier（fresh context）。
+
+v3.2.23 の後に main に入った変更を公開した。利用者に見える変更は 1 件。Auto が手動 fallback に入るとき、システムが解決できない PAC / WPAD / GNOME の自動構成を使っていれば、通知が無視している自動構成の名前を出す（#160）。文言（`fallback.ignoringAutoConfig`）は 3.2.7 から全言語ファイルにあったが、出すコードが PR #65 の merge `7011edb` で消えていて、どの版でも出ていなかった。ほかは CI・テスト・記録で、拡張の動きは変わらない（#162 拡張ホストのテストを全 PR で実行、#168 無関係な apt の失敗の許容、#167 証拠ファイルからローカルの情報を除去、#164 v3.2.23 の記録）。リリースコミットは `CHANGELOG.md` / `package.json` / `package-lock.json` の 3 ファイルだけ（PR の変更ファイルと、merge コミットの first parent との差分の両方で確かめた）。時刻は UTC（日本時間では 12-13 の 01 時台）。
+
+### リリース前チェックの結果（CLAUDE.md の MUST）
+
+| 観点 | 結果 | 対応 |
+| --- | --- | --- |
+| tracked files の個人情報らしき文字列（メール、UUID、トークン様、アカウント名、ホスト名） | v3.2.23..HEAD の追加行に新しい一致はない（`tsuyoshi-otake` のリポジトリ名とログイン名が 2 ファイル）。全体の走査（今回から追加行だけでなく全 tracked ファイルを走査した）では、テストの偽の資格情報とダミーのホスト、journal.md にある既存の作者 ID の記述、`package-lock.json` の依存パッケージの文言にある第三者のメールのほか、開発用の設定ファイル（`.vscode/settings.json`）に、外部サービスの組織を示す UUID が 1 件ある（2026-04-25 の `28cf834` から。値はここに書かない） | 新しい一致ではないのでリリースは止めず、リリース完了の報告でユーザーに伝えた。VSIX には入らない（`package.json` の `files` が許可リストで、`.vscode` は入らない。VSIX の中身でも確かめた）。残す・消す・履歴ごと消すはユーザーの判断で、未決（消しても履歴には残る） |
+| ローカルのユーザーパス | `src/test/hostIdentityLeak.test.ts` の 3 件が unit lane で通った。VSIX の中は 8.3 短縮名の例 2 か所（`changelog.md`、`out/sync/FileWatcher.js`）で v3.2.23 から変わらない | — |
+| コミット履歴の author / committer | v3.2.23..HEAD は既存の `tsuyoshi-otake` / `Tsuyoshi Otake`（同じメール）と GitHub の merge コミットだけ。新しい ID はない（履歴全体では 7 種類、古い勤務先ドメインの 2 種類を含む）。タグの tagger は、既存の 23 本と同じ `tsuyoshi-otake` | 書き換えない（2026-10-03 の決定） |
+| 公開設定・タグ・リリース | PUBLIC。タグは 34 本、最新は v3.2.23。v3.2.24 のタグ・release・draft はなかった。レジストリは Open VSX・Marketplace とも 3.2.23 だった | — |
+| LICENSE | MIT の `LICENSE` あり（GitHub の license API も MIT） | — |
+
+### Verification
+
+| ゲート | 結果 |
+| --- | --- |
+| ローカル（版上げのブランチ、`npm ci` から） | `npm run lint`（lint:unicode 682 files / 7 binary / 0 missing）、`npm run test:unit:parallel`（並列レーン 1683 passing / 5 pending、直列レーン 90 passing）、`npm run test:smoke`（4 passing）、`npm run lint:unicode:dist`（362 files、0 件）、`npm run package:vsix`（174 files、731.58 KB）、`npm audit --audit-level=critical` が全部 exit 0。audit は critical 0、high 8、moderate 18、low 1 で、全部 dev 依存（`dependencies` は空で、実行時の依存はない） |
+| CI | #170（`b011f14`）の 2 ジョブが pass（`Lint, test and package` 2 分 31 秒、`Extension host tests` 2 分 11 秒）。main の push（run 48995643867、`e40137c`）も pass（2 分 37 秒）。merge コミットの木は PR の先端と同一（`a1ebd7a`） |
+| 予行演習 | タグを push する前に、publish の最初の関門 `scripts/release/check-release-ref.mjs` を、ローカルの annotated タグと同じ値の `GITHUB_REF` / `GITHUB_REF_TYPE` / `GITHUB_SHA` で走らせて、`Release ref OK` |
+| VSIX の中身（v3.2.23 との比較） | 174 ファイルで同数。内容が違うのは `extension.vsixmanifest`、`extension/changelog.md`、`extension/out/core/SystemProxyUpdateService.js`、`extension/package.json` の 4 つだけ。Windows でビルドした VSIX と CI でビルドした VSIX は、全 174 ファイルが 1 つずつ同じ sha256（zip 全体の hash は比べていない）。パッケージの中は、禁止エントリ（`.kiro` `.claude` `.github` `.vscode` `node_modules` `src` `.map` `.ts`）なし、メール様の文字列はユーザー名 `pass` のダミー 2 つ（文書の例）だけ、UUID・トークン・ホスト名 0 件、不可視文字 0 件（167 scanned / 7 binary） |
+| publish workflow（run 48995952997） | attempt 1 で success。4 ジョブとも success（build 16:11:15Z〜16:13:24Z、check-tokens 16:11:16Z〜16:11:19Z、Marketplace 16:13:25Z〜16:13:40Z、Open VSX 16:13:26Z〜16:13:54Z）。build は、最初の関門が `Release ref OK: tag v3.2.24 on e40137c… is reachable from origin/main`、lint:unicode 682 files、unit 並列 1688 passing、直列 89 passing / 1 pending（Windows 専用の 1 件）、smoke 4 passing、shipped artifacts 362 scanned、VSIX 174 files / 731.58 KB、VSIX の中 167 scanned / 7 binary で、不可視文字はどれも 0 件。`Install Linux test dependencies`（#165）は、`apt-get update` が `packages.microsoft.com` も含めて成功し、`xvfb is already the newest version` で通った（`::warning::` なし） |
+| Open VSX API | `/latest` と `/3.2.24` が 3.2.24（`preRelease` false、upload は 16:13:51Z）。監視が切り替わりを読んだのは 16:19:20Z（1 つ前の読み取りは 16:18:48Z ごろで 3.2.23）。job の完了（16:13:54Z）から約 5 分 |
+| VS Marketplace API | extensionquery の `versions[0].version` が 3.2.24（`lastUpdated` は 16:19:19Z）。16:19:20Z の読み取りはまだ 3.2.23 で、16:19:52Z の読み取りで 3.2.24。job の完了（16:13:40Z）から約 6 分 |
+| 同一性（sha256） | publish の artifact（ダウンロードして計算）、GitHub Release の asset の digest、その asset をダウンロードして計算した値、Open VSX の `.sha256` の 4 つが同じ `efd0536096ad61a6130b001b5de6826f2a374fd24ffa0776a4ce2f6b210ca2c0`（749,138 bytes） |
+| GitHub Release | `v3.2.24`（name も同じ）、16:20:38Z に公開、Latest、draft でも prerelease でもない。asset は `otak-proxy-3.2.24.vsix` の 1 つ（digest は上の sha256）。body は CHANGELOG の 3.2.24 の節（見出しなし）。前の Latest は v3.2.23 |
+| 独立検証（rubric-verifier、fresh context、9 項目） | 全部合格（fail 0、feedback なし）。C1 リリースコミットの変更は 3 ファイルだけ、C2 版は 3 か所とも 3.2.24、C3 annotated タグ `Release v3.2.24` が `e40137c` を指し main と identical、C4 main の CI と publish の 4 ジョブが success、C5 両レジストリが 3.2.24、C6 artifact・Release asset・Open VSX の sha256 が同一で asset は 1 つ、C7 Release は公開済みで Latest はこの 1 つだけ・body が CHANGELOG の節と一致、C8 v3.2.23 との差は 4 ファイルだけ、C9 開発用ファイルと個人情報なし・不可視文字 0 件。検証役の自己申告では、`.local` の検索に当たったのは文書中の `.env.local`（CLI のフラグ）だけで、ホスト名ではない。所要は約 3 分半（ツール呼び出し 31 回） |
+
+- 公開の遅延: publish の job の完了から、Open VSX は約 5 分、Marketplace は約 6 分で API が 3.2.24 を返した（v3.2.23 は約 2 分 / 約 7 分）。切り替わりは 16:19:20Z（Open VSX）と 16:19:52Z までの間（Marketplace）で、約 30 秒は片方だけが 3.2.24 だった。「公開済み」は、両方が切り替わった 16:19:52Z の確認のあとにだけ報告した。
+
+### 残るリスク / 範囲外
+
+- 実際のネットワーク（Wi-Fi の切り替え、VPN、スリープ復帰）では試していない（#158 の記録のまま）。
+- `.vscode/settings.json` の組織 ID の扱い（残す、消す、履歴ごと消す）は、ユーザーの判断待ち。
+- dev 依存に high の advisory が 8 件ある（audit は critical だけで落とす設定）。VSIX には入らない。
+- #165 の許容の経路（`apt-get update` が失敗しても xvfb を入れる）は、この publish では動かなかった（update が成功した）。その挙動の根拠は unit テストだけ。
+- unit の pending 数が、v3.2.23 の記録（並列レーン 6 pending）から 5 pending に減っている。原因は特定していない（v3.2.23..v3.2.24 に skip の印を外した変更はなく、失敗は 0 件）。合計は合っている（ローカル並列 1683 passing + 5 pending = CI の 1688 passing、ローカル直列 90 passing = CI の 89 passing + 1 pending）。
+- Off から Auto へのトグル、#67、#97、PAC/WPAD の起動時と途中の非対称は、#158 の記録の「範囲外（ユーザーの判断待ち）」のまま。
+- Dependabot の PR 6 件（#115〜#119、#149）は触っていない。この記録の PR も、ユーザーの指示があるまでマージしない。
+
+### Learning
+
+- 全体の走査は、追加行の走査が見ない前からの項目を見つける（上の組織 ID）。リリース前の走査は、追加行と全 tracked ファイルの両方にかける（rules.md に追記）。
+- タグを push する前に、publish の最初の関門 `check-release-ref.mjs` を、ローカルの annotated タグと同じ値で走らせた。publish の build は 1 回目で通った（rules.md に追記）。
+- 既存の規則を 1 つ破った。rules.md の「Bash ツールのヒアドキュメントはバックスラッシュを食う」（`## ツール操作`）を、`## リリース` の節だけ読んで始めたので見落とし、走査スクリプトをヒアドキュメントで書いて正規表現が壊れ、`SyntaxError` で 1 回落ちた。Write ツールで書き直して通った。作業の最初に rules.md を節ではなく全体で読む（既存の規則に追記）。
+- PR でない run（main の push、タグの publish）は、`gh run watch ... --exit-status -i 15` を 1 本だけバックグラウンドで走らせて終了の通知を待った。レジストリの反映は、変わった行だけを出す監視を 1 本張った（30 秒間隔、2 回の通知）。自前のループで状態を読まずに済んだ（rules.md に追記）。
+- 公開の遅延の実測を rules.md の数字に足した（Open VSX 約 5 分、Marketplace 約 6 分）。
+- #165 の初めての publish での使用は、許容の経路が動かない通常の場合だった（rules.md の `apt-get` の項に追記）。再発したときに初めて、`::warning::` を伴う実機の確認ができる。
