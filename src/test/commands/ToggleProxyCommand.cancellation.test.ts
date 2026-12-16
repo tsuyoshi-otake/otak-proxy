@@ -3,9 +3,11 @@ import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 import { executeToggleProxy } from '../../commands/ToggleProxyCommand';
 import { CommandContext, CommandResult } from '../../commands/types';
+import { ExtensionInitializer, InitializerContext } from '../../core/ExtensionInitializer';
 import { ProxyActivity, ProxyMode, ProxyState } from '../../core/types';
 import { I18nManager } from '../../i18n/I18nManager';
 import * as connection from '../../utils/ProxyConnectionTest';
+import * as detection from '../../utils/SystemProxyDetectionUtils';
 import { stubAutoConnectionTestOptions } from '../autoConnectionTestSupport';
 
 const fallback = 'http://fallback.example:8080';
@@ -82,7 +84,24 @@ function harness(sandbox: sinon.SinonSandbox) {
         sinon.assert.notCalled(success);
         sinon.assert.notCalled(error);
     }
-    return { ctx, activities, applied, start, assertOff };
+    return { ctx, activities, applied, start, success, assertOff };
+}
+
+// Exercise the real OS-read boundary and monitoring startup with the command's
+// revision-checked store. No machine proxy settings are read or changed.
+function wireDetection(ctx: CommandContext) {
+    const initializer = new ExtensionInitializer({
+        ...ctx,
+        proxyStateManager: {
+            getState: ctx.getProxyState, saveState: ctx.saveProxyState, commitState: ctx.commitProxyState
+        },
+        systemProxyDetector: { updateDetectionPriority: () => {} }
+    } as unknown as InitializerContext);
+    const monitor = initializer.initializeProxyMonitor();
+    ctx.checkAndUpdateSystemProxy = signal => initializer.checkAndUpdateSystemProxy(signal);
+    ctx.startSystemProxyMonitoring = (check, signal) => initializer.startSystemProxyMonitoring(check, signal);
+    ctx.stopSystemProxyMonitoring = () => initializer.stopSystemProxyMonitoring();
+    return { initializer, monitor };
 }
 
 async function expectCancelled(first: Promise<CommandResult>, second: Promise<CommandResult>) {
@@ -113,6 +132,190 @@ suite('Toggle cancellation before applying Auto (#174)', () => {
         sandbox.stub(vscode.window, 'showWarningMessage').resolves(undefined);
     });
     teardown(() => sandbox.restore());
+
+    test('a queued Off is still Off when a sync delivery clears the mode during a write (#176)', async () => {
+        const { ctx, applied, success } = harness(sandbox);
+        const writing = gate();
+        const finish = gate();
+        const url = 'http://system.example:3128';
+        ctx.checkAndUpdateSystemProxy = async () => {
+            await ctx.saveProxyState({ mode: ProxyMode.Off, autoProxyUrl: url });
+            return 'completed';
+        };
+        const apply = ctx.applyProxySettings;
+        ctx.applyProxySettings = async (value, enabled) => {
+            if (enabled) {
+                writing.release();
+                await finish.pending;
+            }
+            return apply(value, enabled);
+        };
+        const first = executeToggleProxy(ctx);
+        await withinTurn(writing.pending, 'settings write');
+        const second = executeToggleProxy(ctx);
+        await ctx.saveProxyState({ mode: ProxyMode.Off, autoProxyUrl: url, revision: 2 });
+        assert.deepStrictEqual(applied, []);
+        finish.release();
+        await expectCancelled(first, second);
+        assert.strictEqual((await ctx.getProxyState()).mode, ProxyMode.Off);
+        // The first write completed *after* the sync, so it still needs cleanup.
+        assert.deepStrictEqual(applied, [{ url, enabled: true }, { url: '', enabled: false }]);
+        sinon.assert.neverCalledWith(success, 'message.proxyConfigured', sinon.match.any);
+    });
+
+    for (const sync of [false, true]) {
+        test(`Off interrupts the monitoring startup read (remote Off: ${sync}) and ignores late results (#176)`, async () => {
+            const { ctx, applied, success } = harness(sandbox);
+            const { initializer, monitor } = wireDetection(ctx);
+            const entered = gate();
+            const late = gate();
+            const url = 'http://system.example:8080';
+            const detect = sandbox.stub(detection, 'detectSystemProxySettingsWithSource');
+            detect.onFirstCall().resolves({ source: 'windows', proxyUrl: url });
+            detect.onSecondCall().callsFake(async () => {
+                entered.release();
+                await late.pending;
+                return { source: 'windows', proxyUrl: 'http://late.example:8080' };
+            });
+            const first = executeToggleProxy(ctx);
+            try {
+                await withinTurn(entered.pending, 'monitoring startup');
+                const second = executeToggleProxy(ctx);
+                if (sync) {
+                    await ctx.saveProxyState({ mode: ProxyMode.Off, autoProxyUrl: url, revision: 10 });
+                    await ctx.applyProxySettings('', false);
+                    await ctx.stopSystemProxyMonitoring();
+                }
+                await expectCancelled(first, second);
+                assert.strictEqual((await ctx.getProxyState()).mode, ProxyMode.Off);
+                assert.strictEqual(initializer.isStartupTestStillPending(), false);
+            } finally {
+                late.release();
+                await first;
+                await new Promise<void>(resolve => setImmediate(resolve));
+                await initializer.stopSystemProxyMonitoring();
+            }
+            assert.strictEqual(monitor.getState().isActive, false);
+            assert.strictEqual((await ctx.getProxyState()).autoProxyUrl, url);
+            assert.deepStrictEqual(applied, [{ url, enabled: true }, { url: '', enabled: false }]);
+            sinon.assert.neverCalledWith(success, 'message.proxyConfigured', sinon.match.any);
+            sinon.assert.calledTwice(detect);
+        });
+    }
+
+    for (const age of [0, 3_600_000]) {
+        test(`detection failure keeps Off with a system URL stored ${age}ms ago (#176)`, async () => {
+            const { ctx, assertOff } = harness(sandbox);
+            const initial = {
+                mode: ProxyMode.Off, autoProxyUrl: 'http://old.example:3128', lastSystemProxyCheck: Date.now() - age
+            };
+            await ctx.saveProxyState(initial);
+            const { initializer } = wireDetection(ctx);
+            const detect = sandbox.stub(detection, 'detectSystemProxySettingsWithSource')
+                .resolves({ proxyUrl: null, source: null, kind: 'unknown' });
+            try {
+                assert.strictEqual((await executeToggleProxy(ctx)).success, false);
+                sinon.assert.calledOnce(detect);
+                assert.deepStrictEqual(await ctx.getProxyState(), initial);
+                assertOff();
+            } finally {
+                await initializer.stopSystemProxyMonitoring();
+            }
+        });
+    }
+
+    test('a new Auto waits for a cancelled OS read but never applies its old network (#176)', async () => {
+        const { ctx, applied } = harness(sandbox);
+        const { initializer } = wireDetection(ctx);
+        const entered = gate();
+        const late = gate();
+        const url = 'http://new.example:3128';
+        const detect = sandbox.stub(detection, 'detectSystemProxySettingsWithSource').resolves({ source: 'windows', proxyUrl: url });
+        detect.onFirstCall().callsFake(async () => {
+            entered.release();
+            await late.pending;
+            return { source: 'windows', proxyUrl: 'http://cancelled.example:8080' };
+        });
+        try {
+            const first = executeToggleProxy(ctx);
+            await withinTurn(entered.pending, 'first OS read');
+            await expectCancelled(first, executeToggleProxy(ctx));
+            const third = executeToggleProxy(ctx);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            sinon.assert.calledOnce(detect);
+            late.release();
+            assert.ok((await withinTurn(third, 'fresh detection')).success);
+            assert.deepStrictEqual(applied, [{ url, enabled: true }]);
+            assert.strictEqual((await ctx.getProxyState()).mode, ProxyMode.Auto);
+        } finally {
+            late.release();
+            await initializer.stopSystemProxyMonitoring();
+        }
+    });
+
+    test('a lost detection commit cannot authorize a cached URL (#176)', async () => {
+        const { ctx, applied, success } = harness(sandbox);
+        const old = { mode: ProxyMode.Off, autoProxyUrl: 'http://old.example:8080' };
+        await ctx.saveProxyState(old);
+        const commit = ctx.commitProxyState;
+        ctx.commitProxyState = async (revision, next) => {
+            if (next.mode === ProxyMode.Off) {
+                await ctx.saveProxyState({ ...old, revision: revision + 1 });
+            }
+            return commit(revision, next);
+        };
+        const { initializer } = wireDetection(ctx);
+        sandbox.stub(detection, 'detectSystemProxySettingsWithSource')
+            .resolves({ source: 'windows', proxyUrl: 'http://new.example:3128' });
+        try {
+            assert.strictEqual((await executeToggleProxy(ctx)).success, false);
+            assert.strictEqual((await ctx.getProxyState()).mode, ProxyMode.Off);
+            assert.deepStrictEqual(applied, []);
+            sinon.assert.notCalled(success);
+        } finally {
+            await initializer.stopSystemProxyMonitoring();
+        }
+    });
+
+    for (const kind of ['pac', 'wpad'] as const) {
+        test(`${kind} with no fallback names the unsupported configuration in the setup prompt (#176)`, async () => {
+            const { ctx, applied } = harness(sandbox);
+            await ctx.saveProxyState({ mode: ProxyMode.Off, autoProxyUrl: 'http://old.example:3128' });
+            const { initializer } = wireDetection(ctx);
+            sandbox.stub(detection, 'detectSystemProxySettingsWithSource')
+                .resolves({ source: 'windows', proxyUrl: null, kind, capability: 'unsupported' });
+            try {
+                assert.ok((await executeToggleProxy(ctx)).success);
+                assert.ok(applied.every(apply => !apply.enabled));
+                sinon.assert.calledWith(vscode.window.showWarningMessage as sinon.SinonStub,
+                    I18nManager.getInstance().t('warning.unsupportedAutoConfig', { kind: kind.toUpperCase() }));
+            } finally {
+                await initializer.stopSystemProxyMonitoring();
+            }
+        });
+
+        test(`a new ${kind} replaces cached routing and names the ignored auto-config exactly once (#176)`, async () => {
+            const { ctx, applied, success } = harness(sandbox);
+            await ctx.saveProxyState({
+                mode: ProxyMode.Off, autoProxyUrl: 'http://old.example:3128', manualProxyUrl: fallback,
+                lastSystemProxyCheck: Date.now(), autoHttpsProxyUrl: 'http://stale.example:3128'
+            });
+            const { initializer } = wireDetection(ctx);
+            sandbox.stub(detection, 'detectSystemProxySettingsWithSource')
+                .resolves({ source: 'windows', proxyUrl: null, kind, capability: 'unsupported' });
+            const probe = sandbox.stub(connection, 'testProxyConnectionParallel')
+                .resolves({ success: true, testUrls: [], errors: [] });
+            try {
+                assert.ok((await executeToggleProxy(ctx)).success);
+                assert.deepStrictEqual(applied, [{ url: fallback, enabled: true }]);
+                assert.strictEqual((await ctx.getProxyState()).autoHttpsProxyUrl, undefined);
+                sinon.assert.calledOnce(probe);
+                sinon.assert.calledOnceWithExactly(success, 'fallback.ignoringAutoConfig', { kind: kind.toUpperCase(), url: fallback });
+            } finally {
+                await initializer.stopSystemProxyMonitoring();
+            }
+        });
+    }
 
     test('the notification Cancel action aborts the same test without queuing another toggle', async () => {
         const { ctx, assertOff } = harness(sandbox);

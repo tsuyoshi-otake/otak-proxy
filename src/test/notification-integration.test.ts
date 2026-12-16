@@ -698,65 +698,39 @@ suite('Notification Integration Tests', () => {
             );
         });
 
-        test.skip('should support cancellable progress notifications', async () => {
-            // Mock VSCode withProgress
-            const withProgressStub = sandbox.stub(vscode.window, 'withProgress');
-            
-            let cancellationCallback: (() => void) | null = null;
-            withProgressStub.callsFake(async (_options, task) => {
-                const mockProgress = {
-                    report: sandbox.stub()
-                };
-                const mockCancellationToken = {
-                    isCancellationRequested: false,
-                    onCancellationRequested: (callback: () => void) => {
-                        cancellationCallback = callback;
-                        // Simulate cancellation after 100ms
-                        setTimeout(() => {
-                            if (cancellationCallback) {
-                                (mockCancellationToken as any).isCancellationRequested = true;
-                                cancellationCallback();
-                            }
-                        }, 100);
-                        return { dispose: () => {} };
-                    }
-                };
-                return await task(mockProgress as any, mockCancellationToken as any);
+        test('progress cancellation reaches the pending operation and unsubscribes after completion (#176)', async () => {
+            const source = new vscode.CancellationTokenSource();
+            const finished = new vscode.CancellationTokenSource();
+            const onCancel = sandbox.spy();
+            const lateCancel = sandbox.spy();
+            const withProgress = sandbox.stub(vscode.window, 'withProgress');
+            withProgress.onFirstCall().callsFake(async (options, task) => {
+                assert.strictEqual(options.cancellable, true);
+                const pending = task({ report: () => {} }, source.token);
+                source.cancel();
+                return pending;
             });
+            withProgress.onSecondCall().callsFake(async (_options, task) =>
+                task({ report: () => {} }, finished.token));
+            try {
+                const cancelled = await userNotifier.showProgressNotification(
+                    'Check proxy',
+                    async () => {
+                        await Promise.resolve();
+                        return onCancel.calledOnce;
+                    },
+                    true, onCancel
+                );
+                assert.strictEqual(cancelled, true);
+                sinon.assert.calledOnce(onCancel);
 
-            // Step 1: Start cancellable operation
-            const operationPromise = userNotifier.showProgressNotification(
-                'Long running operation',
-                async (progress: vscode.Progress<{ message?: string; increment?: number }>, token?: vscode.CancellationToken) => {
-                    // Step 2: Simulate long operation with cancellation check
-                    for (let i = 0; i < 10; i++) {
-                        if (token && token.isCancellationRequested) {
-                            return { cancelled: true, completed: i };
-                        }
-                        progress.report({ message: `Step ${i + 1} of 10` });
-                        await new Promise(resolve => setTimeout(resolve, 50));
-                    }
-                    return { cancelled: false, completed: 10 };
-                },
-                true // cancellable
-            );
-
-            const result = await operationPromise;
-
-            // Step 3: Verify progress was cancellable
-            const progressOptions = withProgressStub.firstCall.args[0];
-            assert.strictEqual(
-                progressOptions.cancellable,
-                true,
-                'Progress should be cancellable'
-            );
-
-            // Step 4: Verify operation was cancelled
-            assert.strictEqual(
-                (result as any).cancelled,
-                true,
-                'Operation should be cancelled'
-            );
+                await userNotifier.showProgressNotification('Completed check', async () => {}, true, lateCancel);
+                finished.cancel();
+                sinon.assert.notCalled(lateCancel);
+            } finally {
+                source.dispose();
+                finished.dispose();
+            }
         });
 
         test('should show result notification after progress completes', async () => {

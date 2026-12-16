@@ -8,6 +8,22 @@ import {
     getValidator
 } from './ProxyUtilityInstances';
 
+/** Stop waiting for a read without cancelling a shared OS query. Promise.race
+ * observes late rejections too. Never detach an in-flight settings write. */
+export async function waitForDetection<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    let release!: () => void;
+    const cancelled = new Promise<never>((_, reject) => { release = () => reject(signal.reason); });
+    signal.addEventListener('abort', release, { once: true });
+    try {
+        const result = await Promise.race([read(), cancelled]);
+        signal.throwIfAborted();
+        return result;
+    } finally {
+        signal.removeEventListener('abort', release);
+    }
+}
+
 /**
  * Detects system proxy settings.
  *

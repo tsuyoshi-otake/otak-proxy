@@ -1,4 +1,4 @@
-import { FallbackCheck } from '../core/types';
+import { FallbackCheck, ProxyMode } from '../core/types';
 import { CommandContext, CommandResult } from './types';
 
 /** A window owns one sequence of toggles. A check can be cancelled, a write
@@ -6,6 +6,9 @@ import { CommandContext, CommandResult } from './types';
 export class ToggleTurn {
     readonly controller = new AbortController();
     checking = false;
+    targetMode?: ProxyMode;
+    writing = false;
+    cleanupAfterWrite = false;
     next?: ToggleTurn;
     consumed = false;
     fallback?: FallbackCheck;
@@ -26,23 +29,6 @@ export class ToggleTurn {
         this.checking = true;
         ctx.setToggleActivity?.({ kind: 'checking', cancellable: true });
     }
-
-    /** OS detection may outlive the command. Its owner checks the signal
-     * before committing a late observation. Always observe a late rejection. */
-    async detect(ctx: CommandContext) {
-        const { signal } = this;
-        signal.throwIfAborted();
-        let release!: () => void;
-        const cancelled = new Promise<void>(resolve => { release = resolve; });
-        signal.addEventListener('abort', release, { once: true });
-        try {
-            const outcome = await Promise.race([ctx.checkAndUpdateSystemProxy(signal), cancelled]);
-            signal.throwIfAborted();
-            return outcome;
-        } finally {
-            signal.removeEventListener('abort', release);
-        }
-    }
 }
 
 const tails = new WeakMap<CommandContext, { turn: ToggleTurn; result: Promise<CommandResult> }>();
@@ -59,6 +45,13 @@ export function enqueueToggle(
 
     const turn = new ToggleTurn();
     if (previous) {
+        // Freeze the direction before waiting. A synced Off can arrive while
+        // an Auto write or monitoring startup is still finishing. An aborted
+        // check already consumed its cancelling click, so a third is fresh.
+        if (!previous.turn.checking && previous.turn.targetMode !== undefined) {
+            turn.targetMode = ctx.getNextMode(previous.turn.targetMode);
+            turn.cleanupAfterWrite = turn.targetMode === ProxyMode.Off && previous.turn.writing;
+        }
         previous.turn.next = turn;
         // Interrupt monitoring startup, never an in-flight config write.
         previous.turn.controller.abort();
