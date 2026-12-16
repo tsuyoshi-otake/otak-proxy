@@ -1,5 +1,12 @@
 # Change Log
 
+## [3.2.26] - 2026-12-16
+
+### Fixed
+- Switching Off stays Off even if another window switches Off at the same time. You can cancel the system proxy check while monitoring starts. If a settings write is already in progress, otak-proxy finishes it and clears the values it owns (#176).
+- Switching back to Auto checks the current network before applying a proxy. If detection fails, the previous network's proxy is no longer applied. A cancelled check cannot supply the URL for a later toggle (#176).
+- When PAC or WPAD is detected, Auto now retests a waiting manual fallback on schedule and when the window regains focus. The notification names the unsupported auto-configuration, and the next check disappears from the tooltip once the fallback recovers (#176).
+
 ## [3.2.25] - 2026-12-14
 
 ### Fixed
