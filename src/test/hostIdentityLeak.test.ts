@@ -15,6 +15,13 @@ import { pathToFileURL } from 'url';
  * judged again every time; the matches that are deliberate now live in
  * DELIBERATE, each with its reason.
  *
+ * A UUID is held to a rule of its own (#172): it names an account or an
+ * organization the way a profile path names a user, and an extension that
+ * writes workspace settings can put one into .vscode/settings.json without
+ * anyone reading it in a diff. The deliberate ones live in DELIBERATE_UUIDS.
+ * A failure names file:line and never the value, because the log of a public
+ * repository is public.
+ *
  * Writing a new generator? Pass what it writes through
  * scripts/assurance/redact-host-identity.mjs (see hostIdentityRedaction.test.ts).
  */
@@ -36,6 +43,29 @@ const DELIBERATE: ReadonlyMap<string, string> = new Map([
     ['src/test/remediation/CredentialConsentKey.test.ts', 'fixture: made-up POSIX workspace folders used as consent keys'],
     ['src/test/hostIdentityRedaction.test.ts', 'fixtures: made-up paths the redactor has to rewrite']
 ]);
+
+/**
+ * Tracked files that keep a UUID on purpose, on the same terms as DELIBERATE:
+ * a reason each, and an entry that stops matching fails its own test.
+ */
+const DELIBERATE_UUIDS: ReadonlyMap<string, string> = new Map([
+    ['src/test/NpmConfigManager.test.ts', 'fixture: a made-up UUID as proxy userinfo, which npm refuses to print like a password (#138)']
+]);
+
+// Five groups of hex digits (8-4-4-4-12) that are not part of a longer run of hex digits.
+const UUID_SHAPE = /(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])/iu;
+
+/** The 1-based lines of `text` that hold a UUID. Positions only: the value itself never reaches a failure message. */
+function uuidLines(text: string): number[] {
+    const found: number[] = [];
+    const lines = text.split('\n');
+    for (let index = 0; index < lines.length; index++) {
+        if (UUID_SHAPE.test(lines[index])) {
+            found.push(index + 1);
+        }
+    }
+    return found;
+}
 
 interface TrackedFile {
     file: string;
@@ -125,5 +155,28 @@ suite('tracked files carry no host identity', () => {
             }
         }
         assert.deepStrictEqual(stray, [], 'Evidence is generated on one machine and read on others: it must carry placeholders (<repo>, <tmp>, <home>, <host>), not that machine.');
+    });
+
+    test('no UUID outside the deliberate list', function () {
+        const leaks = trackedFiles(this)
+            .filter(({ file }) => !DELIBERATE_UUIDS.has(file))
+            .flatMap(({ file, text }) => uuidLines(text).map(line => `${file}:${line}`));
+        assert.deepStrictEqual(
+            leaks,
+            [],
+            'A UUID in a tracked file names an account or an organization. A setting changed at workspace scope ' +
+            '(the Snyk organization setting is one) lands in .vscode/settings.json, where nobody reads it in a diff. ' +
+            'Keep it in user settings or an untracked file; for a made-up value that has to stay, add the file to ' +
+            'DELIBERATE_UUIDS with the reason. Only positions are printed: the value must not reach the log of a public repository.'
+        );
+    });
+
+    test('every deliberate UUID exception still has something to excuse', function () {
+        const files = new Map(trackedFiles(this).map(({ file, text }) => [file, text]));
+        for (const [file, reason] of DELIBERATE_UUIDS) {
+            const text = files.get(file);
+            assert.ok(text !== undefined, `${file} is not a tracked text file any more; drop it from DELIBERATE_UUIDS (${reason})`);
+            assert.ok(uuidLines(text).length > 0, `${file} no longer holds a UUID; drop it from DELIBERATE_UUIDS (${reason})`);
+        }
     });
 });

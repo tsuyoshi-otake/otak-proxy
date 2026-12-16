@@ -11,7 +11,6 @@
 	// Turn off tsc task auto detection since we have the necessary tasks as npm scripts
 	"typescript.tsc.autoDetect": "off",
 	"snyk.features.codeSecurity": false,
-	"snyk.advanced.organization": "403bb966-72e4-492d-ba34-6322c15d17b4",
 	"snyk.advanced.autoSelectOrganization": true,
 	"snyk.advanced.additionalParameters": "--exclude=.vscode-test",
 	"otakLsp.enableGrammarCheck": false,
