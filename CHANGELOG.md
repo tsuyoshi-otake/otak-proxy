@@ -1,5 +1,11 @@
 # Change Log
 
+## [3.2.27] - 2026-12-16
+
+### Documentation
+- Install otak-proxy from the VS Code Marketplace, Open VSX, or Quick Open. The updated Quick Start shows how to choose Auto, check the status bar, and use the proxy in a new terminal (#178).
+- Find guidance on manual fallback URLs, PAC and WPAD, and credential storage alongside the setup steps. This release leaves proxy behavior and dependencies unchanged.
+
 ## [3.2.26] - 2026-12-16
 
 ### Fixed
