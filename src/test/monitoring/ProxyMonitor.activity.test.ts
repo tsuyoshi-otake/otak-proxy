@@ -44,7 +44,7 @@ suite('ProxyMonitor connection progress and schedule (#174)', () => {
     });
 
     test('the fallback already tested at toggle waits for the first eligible poll; blur changes its cadence', async () => {
-        const retest = sandbox.stub().resolves(true);
+        const retest = sandbox.stub().resolves('waiting');
         monitor.setNoSystemProxyTest(retest);
         monitor.start({ fallbackTestedAt: initialTime });
         assert.strictEqual(monitor.getState().nextConnectionTestAt, initialTime + 31_000);
@@ -63,7 +63,7 @@ suite('ProxyMonitor connection progress and schedule (#174)', () => {
     });
 
     test('no active proxy or an already engaged fallback has no scheduled connection test', () => {
-        monitor.setNoSystemProxyTest(async () => false);
+        monitor.setNoSystemProxyTest(async () => 'skipped');
         monitor.start();
         assert.strictEqual(monitor.getState().nextConnectionTestAt, undefined);
         monitor.stop();

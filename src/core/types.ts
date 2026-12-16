@@ -57,8 +57,13 @@ export type AppliedProxySource = 'environment' | 'vscode' | 'windows' | 'macos' 
 /**
  * What a system proxy check learned. `detectionFailed`: the OS query failed,
  * so nothing was learned and nothing was saved — it is not "no proxy" (#108).
+ * 'superseded': a competing write prevented adoption of this detection.
  */
-export type SystemProxyCheckOutcome = 'completed' | 'detectionFailed';
+export type SystemProxyCheckOutcome = 'completed' | 'detectionFailed' | 'superseded';
+
+/** Only a waiting fallback has a next scheduled probe. A settled probe may
+ * have recovered or been superseded by another state writer. */
+export type FallbackRetestOutcome = 'skipped' | 'waiting' | 'settled';
 
 /**
  * Proxy state interface representing the current proxy configuration

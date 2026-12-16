@@ -1,6 +1,7 @@
 import { clearDetectedSplitFields, detectionSplitRoutingIdentity, splitRoutingIdentity } from '../config/DetectedProxyValue';
 import { isUnsupportedAutoConfig } from '../config/SystemProxyDetector';
 import { unsupportedAutoConfigKindLabel } from '../diagnostics/unsupportedAutoConfig';
+import { showFallbackProxy } from './ProxyApplierNotifications';
 import { ProxyDetectionResult } from '../monitoring/ProxyMonitor';
 import type { ReachabilityChange } from '../monitoring/ProxyMonitorConnection';
 import { Logger } from '../utils/Logger';
@@ -478,10 +479,7 @@ function notifyProxyChange(
     fallbackEngaged: boolean
 ): void {
     if (fallbackEngaged && state.autoProxyUrl) {
-        context.userNotifier.showSuccess(
-            'fallback.usingManualProxy',
-            { url: context.sanitizer.maskPassword(state.autoProxyUrl) }
-        );
+        showFallbackProxy(context.userNotifier, state, context.sanitizer.maskPassword(state.autoProxyUrl));
         return;
     }
 

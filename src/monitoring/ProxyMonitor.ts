@@ -132,12 +132,8 @@ export class ProxyMonitor extends EventEmitter {
         this.connectionState.scheduler?.setGenerationCapture(capture);
     }
 
-    /**
-     * Sets what a check that detects no system proxy tests, on the connection
-     * test cadence: the manual fallback that Auto: OFF is waiting for (#152).
-     * `test` resolves true when it ran a connection test.
-     */
-    setNoSystemProxyTest(test: () => Promise<boolean>): void {
+    /** Retest the waiting fallback when no usable system URL was detected. */
+    setNoSystemProxyTest(test: NonNullable<ProxyMonitorConnectionState['noSystemProxyTest']>): void {
         this.connectionState.noSystemProxyTest = test;
     }
 
@@ -145,7 +141,10 @@ export class ProxyMonitor extends EventEmitter {
      * Starts proxy monitoring
      * Sets up polling interval and connection test scheduler
      */
-    start(initial?: { fallbackTestedAt?: number; fallbackActive?: boolean }): void {
+    start(initial?: Pick<ProxyDetectionResult, 'kind' | 'capability'> & {
+        fallbackTestedAt?: number;
+        fallbackActive?: boolean;
+    }): void {
         if (this.state.getStatus().isActive) {
             return; // Already running
         }
@@ -168,7 +167,7 @@ export class ProxyMonitor extends EventEmitter {
         if (initial?.fallbackTestedAt !== undefined) {
             this.lastProxyUrl = null;
             this.lastSplitRouting = detectionSplitRoutingIdentity({});
-            this.lastAutoConfig = 'none';
+            this.lastAutoConfig = detectedAutoConfig(initial);
             this.connectionState.lastConnectionTestAt = initial.fallbackTestedAt;
             this.connectionState.waitingForFallback = !initial.fallbackActive;
         }

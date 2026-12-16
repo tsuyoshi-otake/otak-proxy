@@ -86,7 +86,7 @@ suite('ProxyMonitor: the test for checks without a system proxy (#152)', () => {
                 if (outcome instanceof Error) {
                     throw outcome;
                 }
-                return outcome;
+                return outcome ? 'waiting' : 'skipped';
             });
         }
 
@@ -235,14 +235,18 @@ suite('ProxyMonitor: the test for checks without a system proxy (#152)', () => {
     });
 
     for (const autoConfig of [PAC, WPAD]) {
-        test(`a ${autoConfig.kind} detection does not run it`, async () => {
+        test(`${autoConfig.kind} still checks a waiting fallback when due and on focus (#176)`, async () => {
             const window = harness();
             window.detect(autoConfig);
 
+            await window.check('polling');
+            await window.check('polling');
+            assert.strictEqual(window.runs.length, 1);
+            clock.tick(TEST_INTERVAL_MS);
+            await window.check('polling');
             await window.check('focus');
-            await window.check('focus');
-
-            assert.strictEqual(window.runs.length, 0);
+            assert.strictEqual(window.runs.length, 3);
+            assert.deepStrictEqual(window.proxyTests, []);
         });
     }
 
@@ -263,13 +267,14 @@ suite('ProxyMonitor: the test for checks without a system proxy (#152)', () => {
         const window = harness();
         window.detect(PAC);
         await window.check('focus');
+        const beforeRemoval = window.runs.length;
 
         window.detect(DIRECT);
         await window.check('focus');
-        assert.strictEqual(window.runs.length, 0);
+        assert.strictEqual(window.runs.length, beforeRemoval);
 
         await window.check('focus');
-        assert.strictEqual(window.runs.length, 1);
+        assert.strictEqual(window.runs.length, beforeRemoval + 1);
     });
 
     test('it does not run while connection tests are disabled, and runs once they are enabled again', async () => {

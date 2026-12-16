@@ -221,7 +221,9 @@ export class ExtensionInitializer {
             this.startupTestState.isPending = false;
             this.proxyMonitor.start({
                 fallbackTestedAt: fallback.startedAt,
-                fallbackActive: state.usingFallbackProxy === true
+                fallbackActive: state.usingFallbackProxy === true,
+                kind: state.lastDetectionKind,
+                capability: state.lastDetectionCapability
             });
             return;
         }

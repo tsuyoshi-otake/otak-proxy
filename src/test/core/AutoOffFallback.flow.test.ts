@@ -126,8 +126,8 @@ suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
         sandbox.restore();
     });
 
-    /** One extension window that detects no system proxy, at startup and in the monitor. */
-    function harness(initial: ProxyState) {
+    /** One extension window with a controlled detector and real loopback probes. */
+    function harness(initial: ProxyState, detection = noSystemProxy) {
         const startupDetection = sandbox.stub(DetectUtils, 'detectSystemProxySettingsWithSource').resolves(noSystemProxy);
         let stored: ProxyState = { ...initial, revision: 1 };
         const applies: Apply[] = [];
@@ -163,12 +163,7 @@ suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
             systemProxyDetector: {
                 updateDetectionPriority: () => undefined,
                 detectSystemProxy: async () => null,
-                detectSystemProxyWithSource: async () => ({
-                    proxyUrl: null,
-                    source: null,
-                    kind: 'direct',
-                    capability: 'supported'
-                })
+                detectSystemProxyWithSource: async () => detection
             },
             userNotifier: {
                 showSuccess: (key: string) => {
@@ -199,6 +194,7 @@ suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
         });
 
         return {
+            monitor,
             applies,
             notices,
             tested,
@@ -293,6 +289,38 @@ suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
         assert.ok(window.state().lastTestTimestamp);
     });
 
+    for (const kind of ['pac', 'wpad'] as const) {
+        test(`${kind} keeps retesting a refused fallback and announces recovery only after proof (#176)`, async () => {
+            const detection = { ...pacDetection, kind };
+            const window = harness(offWithoutSystemProxy({
+                lastDetectionKind: kind, lastDetectionCapability: 'unsupported', lastTestTimestamp: Date.now()
+            }), detection);
+            const completedAt = window.state().lastTestTimestamp!;
+            await initializer!.startSystemProxyMonitoring({ url: fallback, startedAt: completedAt, completedAt });
+            window.route(fallback, refusedTarget);
+            await window.check('polling');
+            assert.deepStrictEqual(window.tested, [], 'the first poll is not yet due');
+            await window.check('focus');
+            assert.deepStrictEqual(window.tested, [fallback]);
+            assertStillOff(window);
+            assert.ok(window.monitor.getState().nextConnectionTestAt);
+            window.route(fallback, dnsTarget);
+            await window.check('focus');
+            assertStillOff(window);
+            assert.deepStrictEqual(window.notices, []);
+            window.route(fallback, authTarget);
+            await window.check('focus');
+            assert.strictEqual(window.monitor.getState().nextConnectionTestAt, undefined, 'recovery ends the wait');
+            await window.check('focus');
+            assert.deepStrictEqual(window.tested, [fallback, fallback, fallback]);
+            assert.deepStrictEqual(window.notices, ['fallback.ignoringAutoConfig']);
+            assert.deepStrictEqual(enables(window.applies).map(apply => apply.url), [fallback]);
+            assertNoEnableUnderAutoOff(window.applies);
+            assert.strictEqual(window.state().lastDetectionKind, kind);
+            assert.strictEqual(window.state().usingFallbackProxy, true);
+        });
+    }
+
     test('a DNS failure proves nothing: the fallback is retested and Auto stays OFF (#97)', async () => {
         const window = harness(offWithoutSystemProxy());
 
@@ -375,6 +403,20 @@ suite('Auto: OFF and the manual fallback end to end (#152, #158)', function() {
         proxyReachable: false,
         lastDetectionKind: 'singleProxy',
         lastDetectionSource: 'windows'
+    });
+
+    test('a PAC at startup allows recovery even when the removed system URL is remembered (#176)', async () => {
+        const window = harness(offAfterSystemProxy(), pacDetection);
+        window.route(fallback, refusedTarget);
+        await window.startup(pacDetection);
+        assert.strictEqual(window.state().autoModeOff, true);
+        assert.deepStrictEqual(enables(window.applies), []);
+        window.route(fallback, authTarget);
+        await window.check('focus');
+        assert.deepStrictEqual(window.tested, [fallback, fallback]);
+        assert.deepStrictEqual(enables(window.applies).map(apply => apply.url), [fallback]);
+        assert.strictEqual(window.state().lastDetectionKind, 'pac');
+        assert.strictEqual(window.notices.at(-1), 'fallback.ignoringAutoConfig');
     });
     /** A system proxy in use that nothing has judged unreachable. */
     const onWithSystemProxy = (): ProxyState => ({

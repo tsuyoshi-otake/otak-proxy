@@ -1,6 +1,6 @@
-import { isUnsupportedAutoConfig } from '../config/SystemProxyDetector';
 import { Logger } from '../utils/Logger';
 import { LogicalGeneration } from '../core/LogicalGeneration';
+import type { FallbackRetestOutcome } from '../core/types';
 import { isProxyEndpointReachable, isProxyEndpointUnreachable, TestResult } from '../utils/ProxyUtils';
 import { ReportedProxyChange } from '../utils/ProxyTestTypes';
 import { ProxyConnectionTester } from './ProxyConnectionTester';
@@ -30,12 +30,8 @@ export interface ProxyMonitorConnectionState {
     waitingForFallback: boolean;
     events: ProxyMonitorConnectionEvents;
     captureGeneration?: () => Promise<LogicalGeneration | undefined>;
-    /**
-     * What a check that detects no system proxy tests instead of a proxy: the
-     * manual fallback that Auto: OFF is waiting for (#152). Resolves true when
-     * it ran a connection test; only then does the test interval restart.
-     */
-    noSystemProxyTest?: () => Promise<boolean>;
+    /** No usable system URL. Only the state owner knows whether to keep waiting. */
+    noSystemProxyTest?: () => Promise<FallbackRetestOutcome>;
 }
 
 export function createProxyMonitorConnectionState(
@@ -403,15 +399,12 @@ function resetConnectionStateWhenNoProxy(
     if (result.success && !result.proxyUrl) {
         stopConnectionScheduler(state);
         state.lastProxyReachable = false;
-        if (isUnsupportedAutoConfig(result)) {
-            state.waitingForFallback = false;
-        }
     }
 }
 
 /**
  * Runs {@link ProxyMonitorConnectionState.noSystemProxyTest} for a check that
- * detected no system proxy — neither a URL nor a PAC/WPAD (#152). It keeps the
+ * detected no usable system URL, including unsupported PAC/WPAD. It keeps the
  * cadence of the proxy connection test: a polling check runs it once the test
  * interval has passed since the last test started, any other check (focus,
  * configuration) at once, and never while a connection test is running. A
@@ -432,7 +425,6 @@ async function runNoSystemProxyTestIfDue(
         !config.enableConnectionTest ||
         !result.success ||
         result.proxyUrl ||
-        isUnsupportedAutoConfig(result) ||
         reportsChange ||
         (trigger === 'polling' && !isConnectionTestDue(state, config)) ||
         isConnectionTesterBusy(state)
@@ -441,9 +433,9 @@ async function runNoSystemProxyTestIfDue(
     }
 
     const startedAt = Date.now();
-    let tested = true;
+    let outcome: FallbackRetestOutcome = 'waiting';
     try {
-        tested = await test();
+        outcome = await test();
     } catch (error) {
         if (signal?.aborted) {
             return;
@@ -456,8 +448,8 @@ async function runNoSystemProxyTestIfDue(
     if (signal?.aborted) {
         return;
     }
-    state.waitingForFallback = tested;
-    if (tested) {
+    state.waitingForFallback = outcome === 'waiting';
+    if (outcome !== 'skipped') {
         state.lastConnectionTestAt = startedAt;
     }
 }

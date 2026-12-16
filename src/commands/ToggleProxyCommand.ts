@@ -18,11 +18,14 @@ import {
 } from '../core/ApplyConvergence';
 import { commandConvergenceContext } from './CommandStateCommit';
 import { captureLogicalGeneration, sameLogicalIdentity } from '../core/LogicalGeneration';
+import { showFallbackProxy } from '../core/ProxyApplierNotifications';
+import { unsupportedAutoConfigKindLabel } from '../diagnostics/unsupportedAutoConfig';
 import { ProxyMode, type ProxyState, type ProxyTestResult } from '../core/types';
 import { I18nManager } from '../i18n/I18nManager';
 import { Logger } from '../utils/Logger';
 import { isProxyEndpointReachable } from '../utils/ProxyUtils';
 import { testProxyConnectionAuto } from '../utils/AutoProxyConnectionTest';
+import { waitForDetection } from '../utils/SystemProxyDetectionUtils';
 import { CommandContext, CommandResult } from './types';
 import { OutputChannelManager } from '../errors/OutputChannelManager';
 import { setRequiresAuthFromLiveUrls } from '../utils/ProxyStateSanitizer';
@@ -161,7 +164,7 @@ function applyReachableFallbackProxy(
     const sanitizedManualProxyUrl = ctx.sanitizer.maskPassword(manualProxyUrl);
     Logger.log(`Fallback to Manual Proxy: ${sanitizedManualProxyUrl}`);
     followUps.push(() => {
-        ctx.userNotifier.showSuccess('fallback.usingManualProxy', { url: sanitizedManualProxyUrl });
+        showFallbackProxy(ctx.userNotifier, state, sanitizedManualProxyUrl);
     });
 }
 
@@ -198,9 +201,12 @@ async function tryApplyManualFallback(
     return true;
 }
 
-async function promptForSystemProxySetup(i18n: I18nManager): Promise<'configure' | 'import' | 'cancel'> {
+async function promptForSystemProxySetup(i18n: I18nManager, state: ProxyState): Promise<'configure' | 'import' | 'cancel'> {
+    const message = state.lastDetectionCapability === 'unsupported'
+        ? i18n.t('warning.unsupportedAutoConfig', { kind: unsupportedAutoConfigKindLabel(state.lastDetectionKind) })
+        : i18n.t('warning.noSystemProxyDetected');
     const action = await vscode.window.showWarningMessage(
-        i18n.t('warning.noSystemProxyDetected'),
+        message,
         i18n.t('action.configureManual'),
         i18n.t('action.importSystem')
     );
@@ -235,7 +241,7 @@ function handleSystemProxySetupPrompt(state: ProxyState, i18n: I18nManager, foll
 
         notifyAfterApply(async () => {
             try {
-                const action = await promptForSystemProxySetup(i18n);
+                const action = await promptForSystemProxySetup(i18n, state);
                 if (action === 'configure') {
                     await vscode.commands.executeCommand('otak-proxy.configureUrl');
                 } else if (action === 'import') {
@@ -354,7 +360,13 @@ async function applyCommittedToggle(
         await ctx.stopSystemProxyMonitoring();
     }
 
-    const applied = await ctx.applyProxySettings(newActiveUrl, enabling, true);
+    turn.writing = true;
+    let applied: boolean;
+    try {
+        applied = await ctx.applyProxySettings(newActiveUrl, enabling, true);
+    } finally {
+        turn.writing = false;
+    }
 
     await clearPendingThenPublish({
         ...convergence,
@@ -419,7 +431,8 @@ async function runToggleRound(
     i18n: I18nManager,
     fromMode: ProxyMode,
     nextMode: ProxyMode,
-    turn: ToggleTurn
+    turn: ToggleTurn,
+    firstRound: boolean
 ): Promise<CommandResult | false> {
     turn.fallback = undefined;
     let basis = await ctx.getProxyState();
@@ -429,14 +442,23 @@ async function runToggleRound(
 
     // The toggle's own detection commits its results to the store; decide on
     // the state as it stands afterwards, not on a snapshot taken before.
-    const detectionRan = nextMode === ProxyMode.Auto && (!basis.autoProxyUrl || basis.usingFallbackProxy === true);
+    // An Off snapshot can contain a system URL from a different network.
+    // On a CAS re-decision keep a newer detection that won the first round.
+    const detectionRan = nextMode === ProxyMode.Auto &&
+        ((firstRound && fromMode === ProxyMode.Off) || !basis.autoProxyUrl || basis.usingFallbackProxy === true);
     if (detectionRan) {
-        if (await turn.detect(ctx) === 'detectionFailed') {
+        const outcome = await waitForDetection(turn.signal, () => ctx.checkAndUpdateSystemProxy(turn.signal));
+        if (outcome === 'detectionFailed') {
             return failToggleOnDetectionFailure(ctx, i18n);
         }
         basis = await ctx.getProxyState();
         if (basis.mode !== fromMode) {
             return supersedeToggle(ctx, basis);
+        }
+        if (outcome === 'superseded') {
+            // The cached URL in an unchanged mode is not evidence of a
+            // successful OS check. Leave settings alone on a lost save.
+            return failToggle(ctx);
         }
     }
 
@@ -497,12 +519,16 @@ async function runToggleRound(
 async function executeToggleProxyOnce(ctx: CommandContext, turn: ToggleTurn): Promise<CommandResult> {
     try {
         const i18n = I18nManager.getInstance();
-        // The toggle's intent is fixed by the first read: a re-decide round
-        // may fold onto newer same-mode state, but it must never retarget the
-        // mode another writer chose in the meantime.
+        // A queued turn may already have a direction. Otherwise the first
+        // read fixes it for all rounds, even if another writer changes mode.
         const first = await ctx.getProxyState();
         const fromMode = first.mode;
-        const nextMode = ctx.getNextMode(fromMode);
+        const nextMode = turn.targetMode ??= ctx.getNextMode(fromMode);
+        // Sync already reached the requested mode. A writer still in flight
+        // at the click can finish after that cleanup, so re-check ownership.
+        if (nextMode === fromMode && !turn.cleanupAfterWrite) {
+            return supersedeToggle(ctx, first);
+        }
         for (let round = 0; round < TOGGLE_MAX_ROUNDS; round++) {
             if (fromMode === ProxyMode.Off && nextMode === ProxyMode.Auto) {
                 turn.beginCheck(ctx);
@@ -512,7 +538,7 @@ async function executeToggleProxyOnce(ctx: CommandContext, turn: ToggleTurn): Pr
             } else if (nextMode === ProxyMode.Off) {
                 ctx.setToggleActivity?.({ kind: 'clearing' });
             }
-            const result = await runToggleRound(ctx, i18n, fromMode, nextMode, turn);
+            const result = await runToggleRound(ctx, i18n, fromMode, nextMode, turn, round === 0);
             if (result !== false) {
                 return result;
             }
