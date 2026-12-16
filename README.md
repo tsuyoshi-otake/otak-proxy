@@ -24,52 +24,39 @@ otak-proxy toggles between Auto and Off from the status bar, follows your system
 
 ---
 
-Working behind a corporate proxy usually means editing several configuration files by hand: VS Code settings, the Git config, the npm config, the pip config, and the environment variables your terminals inherit. Keeping them aligned, and remembering to turn them all off again, is tedious and error-prone. **otak-proxy turns this into a single status bar click.** It keeps VS Code, Git, npm, pip, and new integrated terminals in step, and its Auto mode follows your system proxy in the background.
-
-```text
-  VS Code status bar (left side)
-  ─────────────────────────────────────────────────────────────────
-  …  ✓ Auto: http://proxy.example.com:8080  │  ⚠ 0  ⓘ 0  │  main …
-  ─────────────────────────────────────────────────────────────────
-     ▲ click to switch between Off and Auto; VS Code, Git, npm,
-       pip, and new integrated terminals are updated together
-```
+Your office network needs a proxy. Your home Wi-Fi doesn't. **Switch the proxy off from the VS Code status bar** when you disconnect from the VPN. Click again when you're back at work to pick up the current proxy without editing `.gitconfig`, `.npmrc`, or pip's config file.
 
 ## Quick Start
 
-### Auto Mode
+1. **Install otak-proxy** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=odangoo.otak-proxy) or [Open VSX](https://open-vsx.org/extension/odangoo/otak-proxy). In VS Code, you can also press <kbd>Ctrl</kbd>+<kbd>P</kbd> (<kbd>Cmd</kbd>+<kbd>P</kbd> on macOS) and paste:
 
-1. **Install** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=odangoo.otak-proxy).
-2. On first launch, otak-proxy asks how to configure the proxy. Choose **Auto (System)** to follow the system proxy. You can also choose **Manual Setup** to enter a fallback proxy URL and switch to Auto, or **Skip** and click the status bar later to switch to **Auto**.
-3. otak-proxy applies the system proxy to VS Code, Git, npm, pip, and new integrated terminals.
-4. Click the status bar again to switch **Off**. This cancels a pending check, including the system query when monitoring starts. If a settings update has started, otak-proxy finishes the update safely and clears the values it manages. An Off request stays Off even if another window switches Off first. Switching back to Auto checks the current network before applying a saved system proxy.
+   ```text
+   ext install odangoo.otak-proxy
+   ```
 
-### Optional Fallback Proxy
+2. Choose **Auto (System)** on first launch to follow your computer's proxy settings.
+3. Hover over **Auto** on the left of the status bar to check the last update for each tool.
+4. Open a **new integrated terminal** for your next `git pull`, `npm install`, or `pip install`. Existing terminals keep their old environment.
 
-1. Run `otak: Configure Manual Proxy`.
-2. Enter a fallback proxy URL (for example, `http://proxy.example.com:8080`).
+```text
+  VS Code status bar
+  ──────────────────────────────────────────────────────
+  …  ✓ Auto: http://proxy.example.com:8080  │  main  …
+  ──────────────────────────────────────────────────────
+     ▲ Click here to switch Off. Click again for Auto.
+```
 
-Auto mode uses this URL when no system proxy is detected, including when the system proxy disappears while VS Code is running. When you switch to Auto from the status bar and no system proxy is found, or when Auto notices that the system proxy has disappeared, otak-proxy first tests the fallback proxy and uses it only if it is reachable. A URL entered during first-run setup is applied without this test.
+**Have a proxy URL from IT?** Choose **Manual Setup** to save it as the [Auto fallback](#optional-fallback-proxy). If your URL includes a password, check [where credentials are written](#credentials) first. For PAC or WPAD, ask IT for a direct proxy URL.
 
-While the status bar shows `Auto: Waiting`, otak-proxy retests the fallback in the background at the connection-test interval (`otakProxy.testInterval`, four times longer while the window is unfocused, and at once when the window regains focus). Auto switches to the fallback as soon as a test shows that it answers. A DNS failure or a timeout before the fallback is reached leaves Auto waiting. The same proof is required on every other path that could leave `Auto: Waiting` on the fallback (starting VS Code, an unsupported PAC/WPAD, the system proxy disappearing), so a fallback that only another network can resolve is not written to your tools after you have moved. Outside this waiting state, a fallback is used unless the test shows that it refused the connection. If the URL includes credentials, read [Security & Privacy](#security--privacy) before allowing otak-proxy to write it to VS Code, Git, npm, or pip configuration files.
-
-When the stored fallback already has credentials, the prompt prefills the URL without them. Submitting it unchanged keeps the stored credentials, entering different credentials replaces them, and entering a different URL without credentials stores none. Setting an invalid value for `otakProxy.proxyUrl` in settings.json is rejected with an error and is not saved or synced; an invalid value already saved there is ignored wherever the setting is read (it never reaches the fallback or SecretStorage) and is logged once per activation.
+**Want to try it later?** Choose **Skip** and click the status bar when you're ready. No account or API key is required.
 
 ## Capabilities
 
-- **Two-state toggle**: switch between Off and Auto from the status bar.
-- **Auto mode**: reads the system proxy and applies changes in the background.
-- **Optional fallback proxy**: uses a configured proxy URL when no system proxy is detected.
-- **Connection test**: `otak: Test Proxy` checks whether a proxy is reachable.
-- **Automatic connection testing** checks the detected system proxy periodically. When a connection is refused or there is no route to the proxy, otak-proxy retries after about 2, 4, and 8 seconds. If all three retries agree, it clears the managed settings and shows `Auto: Waiting`. This gives Wi-Fi and VPN connections time to recover after a network change or a resume from sleep. Auto resumes as soon as a test shows that the proxy answers again, even with an error such as `407` or `403`, or accepts the connection and then times out (an `https:` proxy must also finish the TLS handshake). A timeout or DNS failure before the proxy is reached, or a TLS failure, leaves Auto in its current state. A newly detected system proxy is tested on its own and starts in Auto unless it cannot be reached.
-- **Diagnostics and safe remediation**: records sanitized diagnostics, retries an eligible failed apply once, and stops repeating repairs when another tool keeps rewriting the settings.
-- **Ownership-aware cleanup**: Off removes only the values otak-proxy wrote; values set or changed by you or other tools are kept.
-- **Credential-aware storage**: stores proxy credentials in VS Code SecretStorage where available and keeps synced and global state free of credentials.
-- **Windows diagnostics**: reads WinINET, WinHTTP, PAC, and WPAD state without changing Windows settings. WinHTTP reset is available only as a command you run and confirm.
-- **Multi-instance sync**: shares proxy settings across all open VS Code/Cursor windows.
-- **Integrated terminals**: sets `HTTP_PROXY` and `HTTPS_PROXY` for new VS Code terminals.
-- **URL visibility**: hide the proxy URL in the status bar when needed.
-- **Localized interface**: the UI follows your VS Code display language, in 16 languages.
+- **Switch tools together.** Update VS Code, Git, npm, pip, and new integrated terminals from one status bar item. Your VS Code and Cursor windows stay in sync by default.
+- **Follow network changes.** Auto checks for system proxy changes in the background. If the connection is refused, [automatic retries](#automatic-connection-tests) give Wi-Fi or your VPN time to reconnect.
+- **Check a failed connection.** Run `otak: Test Proxy` to check reachability or `otak: Diagnose Proxy State` to see which settings differ. [Automatic repair](#diagnostics-and-remediation-behavior) backs off if another tool keeps changing them.
+- **Keep your own settings.** Off removes only values otak-proxy wrote and can still identify as its own. It keeps values you've changed since. [See exactly what changes](#local-configuration-changes).
+- **Control what others see.** Hide the proxy address before sharing your screen with `otak: Toggle Proxy URL Visibility`. Diagnostics redact credentials, and otak-proxy sends [no telemetry](#network-activity).
 
 ## How It Works
 
@@ -84,7 +71,32 @@ Click the proxy indicator to switch between the two states.
   └─────┘        └──────┘        └─────┘
 ```
 
-There is **no separate Manual mode**. A URL entered with `otak: Configure Manual Proxy` is stored as the **Auto fallback** and is used when no system proxy is detected. Manual mode states saved by older versions are migrated to Auto when they are loaded.
+**Off** cancels a pending check, including the system query when monitoring starts. If a settings update is already in progress, otak-proxy finishes it and clears the values it manages. An Off request stays Off even if another window switches Off first.
+
+### Auto Mode
+
+Switching back to **Auto** checks the current network before applying a saved system proxy. Auto follows the [configured detection sources](#auto-detection-scope) and can use a fallback URL. Older versions' Manual settings migrate to Auto with that URL as the fallback.
+
+### Optional Fallback Proxy
+
+Open the Command Palette and run `otak: Configure Manual Proxy`. Enter a URL such as `http://proxy.example.com:8080`. Auto uses it when it finds no system proxy, including when the system proxy disappears while VS Code is running.
+
+If your organization uses PAC or WPAD, ask IT for a direct proxy URL. otak-proxy detects [automatic configuration](#auto-detection-scope) but cannot evaluate PAC scripts.
+
+- **First launch.** Manual Setup applies the URL you enter without a connection test.
+- **Switching to Auto or losing the system proxy.** otak-proxy tests the fallback first. Outside the waiting state, it uses the fallback unless the proxy refuses the connection.
+- **While you see `Auto: Waiting`.** The fallback must answer before otak-proxy writes it to your tools. A DNS failure or a timeout before reaching the proxy leaves Auto waiting. This also applies at startup, when the system proxy disappears, and when Auto detects unsupported PAC or WPAD.
+- **When you return to the window.** Auto retests a waiting fallback immediately. It also checks every `otakProxy.testInterval` seconds, or four times that interval while the window is unfocused.
+
+When you edit a saved URL, the prompt hides any credentials. Submitting the unchanged URL keeps them. Entering new credentials replaces them, and entering a different URL without credentials clears them. See [Security & Privacy](#security--privacy) before allowing plaintext writes.
+
+otak-proxy rejects an invalid `otakProxy.proxyUrl` with an error and does not save or sync it. If an invalid value is already in `settings.json`, otak-proxy ignores it, logs a warning once per activation, and keeps it out of the fallback and SecretStorage.
+
+### Automatic Connection Tests
+
+Auto periodically checks the detected system proxy. If the connection is refused or there is no route to the proxy, it retries after about 2, 4, and 8 seconds. If all three retries agree, otak-proxy clears its managed settings and shows `Auto: Waiting`. This gives Wi-Fi or a VPN time to reconnect after a network change or waking from sleep.
+
+A response such as `407` or `403` tells Auto the proxy is reachable, even if the request was denied. A connection that times out after the proxy accepts it also counts, provided an HTTPS proxy completed its TLS handshake. A DNS failure, an earlier timeout, or a TLS failure leaves Auto in its current state. Auto tests a newly detected system proxy separately and starts using it unless it cannot be reached.
 
 ### Status Indicators
 
@@ -161,6 +173,8 @@ Existing terminals keep their current environment; open a new terminal to pick u
 When proxy mode is Off and `otakProxy.terminalOffMaskingEnabled` is enabled, otak-proxy masks `HTTP_PROXY` / `HTTPS_PROXY` (and the lowercase variants on non-Windows hosts) in new terminals by setting them to empty values. This stops tools launched from VS Code from using a proxy inherited from the editor process. `NO_PROXY` / `no_proxy` / `ALL_PROXY` / `all_proxy` are left unchanged unless otak-proxy wrote them earlier.
 
 ### Windows Environment Variable Check
+
+On Windows, diagnostics read WinINET, WinHTTP, PAC, and WPAD settings without changing them. Resetting WinHTTP requires a separate command and your confirmation.
 
 On local Windows, otak-proxy compares the saved user and system values of `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` with the environment of the running VS Code process. When they differ, it shows a warning that lists only the variable **names**. Values and credentials are never shown.
 
@@ -343,10 +357,10 @@ English · Japanese (日本語) · Simplified Chinese (简体中文) · Traditio
 
 ## Installation
 
-Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=odangoo.otak-proxy), or run this in the Quick Open box (`Cmd/Ctrl+P`):
+Install from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=odangoo.otak-proxy) or [Open VSX](https://open-vsx.org/extension/odangoo/otak-proxy). If you use the VS Code command line, run:
 
-```text
-ext install odangoo.otak-proxy
+```bash
+code --install-extension odangoo.otak-proxy
 ```
 
 <details>
