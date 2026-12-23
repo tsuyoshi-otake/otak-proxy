@@ -51,10 +51,15 @@ interface OperationResult {
 
 ### 必須ツール
 
-- Node.js 20.x
-- npm
+- Node.js 22.13 以上の 22 系、または 24 以降（CI は 22 系。VSIX の作成と公開に必要）
+- npm 11.16 以降を推奨（`.npmrc` の `min-release-age=3` は日単位）
 - Git
 - VSCode (デバッグ用)
+
+### npm 依存の更新
+
+- 直接・間接依存とも公開から72時間以上たった版を使う。CI はインストール前に `scripts/ci/check-npm-release-age.mjs` で比較元から追加された版の公開日時・配布元・整合性を確認する。Dependabot のセキュリティ更新も対象。ローカルでは `BASE_SHA` に比較元コミットの完全な SHA を設定して同じスクリプトを実行できる。
+- `npm audit --audit-level=high` は開発依存を含めて High 以上で失敗する。更新時は `npm ci`、`npm ls --all`、両テスト系統と VSIX 作成を検証する。`glob` と `minimatch` はテスト・パッケージ作成ツールの要求範囲が修正版に届かないため、該当範囲だけを上書きしている。親の更新時に上書きの要否を再確認する。
 
 ### 共通コマンド
 
