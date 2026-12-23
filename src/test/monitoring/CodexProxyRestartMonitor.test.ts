@@ -218,6 +218,27 @@ suite('CodexProxyRestartMonitor (#181)', () => {
             assert.deepStrictEqual([first.restarts, second.restarts], [0, 1]);
         });
 
+        test('when the focus moves while Codex is being asked, only the window that has it now asks the user', async () => {
+            const [left, entered] = [open({ focused: true }), open({ focused: false })];
+            machine.route = OFFICE;
+            const answers: ((running: boolean) => void)[] = [];
+            machine.probe = () => new Promise(resolve => { answers.push(resolve); });
+            left.monitor.terminalRouteWritten(LAB);
+            entered.monitor.terminalRouteWritten(LAB);
+            await settle();
+            left.focused = false;
+            entered.focus();
+            await clock.tickAsync(0);
+            assert.strictEqual(answers.length, 2);
+            answers.forEach(answer => answer(true));
+            await clock.tickAsync(0);
+            assert.deepStrictEqual([left.restarts, entered.restarts], [0, 1]);
+
+            left.focus();
+            await clock.tickAsync(0);
+            assert.strictEqual(left.restarts, 0, 'the other window already told it');
+        });
+
         test('gaining focus does not cut the settling time short', async () => {
             machine.route = OFFICE;
             const window = open({ focused: false });

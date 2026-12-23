@@ -142,6 +142,23 @@ suite('ClaudeCodeProxyMonitor (#183)', () => {
         assert.strictEqual(front.notices, 2);
     });
 
+    test('a window that loses the focus while the settings are read tells it when the focus is back', async () => {
+        const window = open();
+        let answer: (proxy: string) => void = () => undefined;
+        machine.read = () => new Promise(resolve => { answer = resolve; });
+        await apply(window, OFFICE);
+        window.focused = false;
+        answer('');
+        await clock.tickAsync(0);
+        assert.deepStrictEqual([window.notices, machine.record], [0, undefined]);
+
+        machine.read = async () => '';
+        window.focused = true;
+        window.monitor.focusGained();
+        await clock.tickAsync(0);
+        assert.strictEqual(window.notices, 1);
+    });
+
     test('waits for the Claude Code extension, without reading its settings', async () => {
         const window = open();
         window.active = false;

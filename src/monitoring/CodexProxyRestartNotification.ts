@@ -1,6 +1,7 @@
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { ProxyByScheme } from '../config/TerminalEnvConfigManager';
 import { isCodexServerRunning } from '../utils/CodexInvocation';
 import { toPublicProxyHref } from '../utils/ProxyUrlIdentity';
 import { CodexProxyRestartMonitor } from './CodexProxyRestartMonitor';
@@ -10,22 +11,25 @@ const CODEX_EXTENSION_ID = 'openai.chatgpt';
 const RESTART_COMMAND = 'codex app-server daemon restart';
 
 export interface CodexProxyRestartNotificationOptions {
-    /** No proxy was applied when this window started, so the first one is a change. */
-    startedWithoutProxy: boolean;
+    /**
+     * What new terminals got when this window started, if it is known: another
+     * proxy after that is a change even when nothing has been recorded yet.
+     */
+    startingProxy?: ProxyByScheme;
     isServerRunning?: (signal: AbortSignal) => Promise<boolean>;
 }
 
 /** Shows the notices of `CodexProxyRestartMonitor` and runs what their buttons say (#181). */
 export function startCodexProxyRestartNotification(
     storageDirectory: string,
-    { startedWithoutProxy, isServerRunning = isCodexServerRunning }: CodexProxyRestartNotificationOptions
+    { startingProxy, isServerRunning = isCodexServerRunning }: CodexProxyRestartNotificationOptions
 ): ToolProxyNotice {
     const record = new ToolProxyNoticeRecord(storageDirectory, 'codex-checked-route.json');
     const monitor = new CodexProxyRestartMonitor({
         readWindowProxy: () => vscode.workspace.getConfiguration('http').get<string>('proxy') ?? '',
         isCodexExtensionActive: () => vscode.extensions.getExtension(CODEX_EXTENSION_ID)?.isActive === true,
         isCodexServerRunning: isServerRunning,
-        loadCheckedRoute: async () => (await record.load()).route ?? (startedWithoutProxy ? '' : undefined),
+        loadCheckedRoute: async () => (await record.load()).route ?? (startingProxy && terminalRoute(startingProxy.httpUrl, startingProxy.httpsUrl)),
         saveCheckedRoute: route => record.save({ route }),
         canNotify: toolProxyNoticesEnabled,
         isFocused: () => vscode.window.state.focused,

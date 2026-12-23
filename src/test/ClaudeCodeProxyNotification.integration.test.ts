@@ -140,6 +140,23 @@ suite('Claude Code proxy notification (#183)', () => {
         }
     });
 
+    test('Off without masking gives terminals the inherited proxy again, so Claude Code on it is no difference', async () => {
+        environment.HTTP_PROXY = PROXY;
+        for (const [httpUrl, httpsUrl] of [[PROXY, PROXY], [PROXY, '']]) {
+            await fs.rm(path.join(root, 'storage'), { recursive: true, force: true });
+            const before = warning.callCount;
+            const current = start();
+            current.terminalProxyWritten(PROXY, PROXY);
+            await settle(recorded);
+            current.terminalProxyWritten(httpUrl, httpsUrl);
+            await clock.tickAsync(PROXY_SETTLE_MS);
+            // Nothing is recorded for a known proxy, so give a wrong check the time to tell.
+            await new Promise(resolve => realSetTimeout(resolve, 200));
+            assert.strictEqual(warning.callCount, before);
+            assert.strictEqual((JSON.parse(await record()) as { route: string }).route, PUBLIC_PROXY);
+        }
+    });
+
     test('a value in the workspace is ignored, as Claude Code ignores it', async () => {
         const current = start();
         current.terminalProxyWritten(PROXY, PROXY);

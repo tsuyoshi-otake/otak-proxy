@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
-import { TerminalEnvConfigManager } from '../config/TerminalEnvConfigManager';
+import { ProxyByScheme, TerminalEnvConfigManager } from '../config/TerminalEnvConfigManager';
 import { I18nManager } from '../i18n/I18nManager';
 import { startCodexProxyRestartNotification } from '../monitoring/CodexProxyRestartNotification';
 import { PROXY_SETTLE_MS } from '../monitoring/SettledRouteCheck';
@@ -29,9 +29,10 @@ suite('Codex proxy restart notification (#181)', () => {
     let probes: number;
     let notification: ToolProxyNotice;
 
-    const start = (startedWithoutProxy = true, running = true): void => {
+    const NO_PROXY = { httpUrl: '', httpsUrl: '' };
+    const start = (known: { startingProxy?: ProxyByScheme } = { startingProxy: NO_PROXY }, running = true): void => {
         notification = startCodexProxyRestartNotification(storage, {
-            startedWithoutProxy,
+            ...known,
             isServerRunning: async () => { probes++; return running; }
         });
     };
@@ -119,7 +120,7 @@ suite('Codex proxy restart notification (#181)', () => {
         assert.deepStrictEqual(JSON.parse(await savedFile()), { route: PUBLIC_PROXY });
 
         notification.dispose();
-        start(false);
+        start({});
         notification.terminalProxyWritten(PROXY, 'http://proxy.notice.invalid:8080');
         await clock.tickAsync(PROXY_SETTLE_MS);
         notification.terminalProxyWritten(PROXY, 'http://other.notice.invalid:8080');
@@ -128,10 +129,19 @@ suite('Codex proxy restart notification (#181)', () => {
     });
 
     test('an update from a version without the record does not report the proxy in use', async () => {
-        start(false);
+        start({});
         notification.terminalProxyWritten(PROXY, PROXY);
         await settle(async () => (await savedFile()) !== '');
         assert.deepStrictEqual([warning.callCount, probes], [0, 0]);
+    });
+
+    test('a proxy that terminals inherited while Off is where the comparison starts', async () => {
+        start({ startingProxy: { httpUrl: PROXY, httpsUrl: PROXY } });
+        notification.terminalProxyWritten(PROXY, PROXY);
+        await clock.tickAsync(PROXY_SETTLE_MS);
+        notification.terminalProxyWritten('http://other.notice.invalid:1', 'http://other.notice.invalid:1');
+        await settle(() => warning.callCount === 1);
+        assert.strictEqual(probes, 1, 'only the new proxy asked Codex');
     });
 
     test('notificationLevel off shows nothing and starts no process', async () => {
@@ -144,15 +154,24 @@ suite('Codex proxy restart notification (#181)', () => {
     });
 
     test('TerminalEnvConfigManager reports what new terminals get, for each way of removing it', async () => {
-        for (const maskOnUnset of [true, false]) {
+        const inherited = { HTTP_PROXY: 'http://c.invalid:3', https_proxy: 'http://d.invalid:4' };
+        const cases: [maskOnUnset: boolean, environment: Record<string, string>, off: string[]][] = [
+            [true, {}, ['', '']],
+            [true, inherited, ['', '']],
+            [false, {}, ['', '']],
+            [false, inherited, ['http://c.invalid:3', 'http://d.invalid:4']]
+        ];
+        for (const [maskOnUnset, inheritedEnvironment, off] of cases) {
             const written: string[][] = [];
             const manager = new TerminalEnvConfigManager(
                 { replace: () => undefined, delete: () => undefined },
-                { maskOnUnset, onProxyWritten: (...urls) => written.push(urls) }
+                { maskOnUnset, inheritedEnvironment, onProxyWritten: (...urls) => written.push(urls) }
             );
+            const { httpUrl, httpsUrl } = manager.proxyWhenOff();
+            assert.deepStrictEqual([httpUrl, httpsUrl], off);
             await manager.setProxyByScheme('http://a.invalid:1', 'http://b.invalid:2');
             await manager.unsetProxy();
-            assert.deepStrictEqual(written, [['http://a.invalid:1', 'http://b.invalid:2'], ['', '']]);
+            assert.deepStrictEqual(written, [['http://a.invalid:1', 'http://b.invalid:2'], off]);
         }
     });
 });

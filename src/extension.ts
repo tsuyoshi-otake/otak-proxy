@@ -546,12 +546,18 @@ function startInitialSetupInBackground(context: vscode.ExtensionContext, generat
 }
 
 /** Must run before anything writes the terminal variables, with the state of the previous session. */
-function startToolProxyNotices(context: vscode.ExtensionContext, state: ProxyState): void {
+function startToolProxyNotices(
+    context: vscode.ExtensionContext,
+    state: ProxyState,
+    terminalEnvManager?: TerminalEnvConfigManager
+): void {
     disposeToolProxyNotices();
     const storageDirectory = context.globalStorageUri?.fsPath;
     if (storageDirectory) {
         toolProxyNotices = [
-            startCodexProxyRestartNotification(storageDirectory, { startedWithoutProxy: state.mode === ProxyMode.Off }),
+            startCodexProxyRestartNotification(storageDirectory, {
+                startingProxy: state.mode === ProxyMode.Off ? terminalEnvManager?.proxyWhenOff() : undefined
+            }),
             startClaudeCodeProxyNotification(storageDirectory)
         ];
         context.subscriptions.push(...toolProxyNotices);
@@ -586,7 +592,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const setToggleActivity = initializeStatusBar(context, services);
 
     let state = await proxyStateManager.getState();
-    startToolProxyNotices(context, state);
+    startToolProxyNotices(context, state, services.terminalEnvManager);
     warnOnInvalidConfiguredProxyUrl(services.config, services.sanitizer);
     registerExtensionCommands(context, services, setToggleActivity);
 

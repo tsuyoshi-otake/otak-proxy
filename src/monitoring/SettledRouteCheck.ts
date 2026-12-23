@@ -6,8 +6,9 @@ export interface SettledRouteCheckOptions {
     /**
      * Judges one route. `claim` ends the wait for it and must be called before
      * anything is recorded or shown: `false` means that a newer route is
-     * settling, or that the owner is gone, and this check has to stop. A check
-     * that returns without a claim runs again when the window gets the focus.
+     * settling, that another window has the focus and tells it now, or that the
+     * owner is gone, and this check has to stop. A check that returns without a
+     * claim runs again when the window gets the focus.
      */
     check: (route: string, claim: () => boolean) => Promise<void>;
 }
@@ -59,7 +60,7 @@ export class SettledRouteCheck {
                 return;
             }
             await this.options.check(route, () => {
-                if (this.disposed || this.pendingRoute !== route) {
+                if (this.disposed || this.pendingRoute !== route || !this.options.isFocused()) {
                     return false;
                 }
                 this.pendingRoute = undefined;

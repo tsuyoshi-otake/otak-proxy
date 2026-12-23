@@ -65,8 +65,8 @@ export function startClaudeCodeProxyNotification(
     return {
         terminalProxyWritten: (httpUrl, httpsUrl) => {
             written = { httpUrl, httpsUrl };
-            // Claude Code's servers are HTTPS, so that is the proxy to compare.
-            monitor.terminalRouteWritten(toPublicProxyHref(httpsUrl) ?? '');
+            // Claude Code's servers are HTTPS; it uses the HTTP proxy when there is no other.
+            monitor.terminalRouteWritten(toPublicProxyHref(httpsUrl || httpUrl) ?? '');
         },
         dispose: () => { subscriptions.dispose(); }
     };

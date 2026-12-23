@@ -6,7 +6,7 @@ import { Logger } from '../utils/Logger';
 
 /** Tells the user that another tool does not follow the proxy otak-proxy applied. */
 export interface ToolProxyNotice extends vscode.Disposable {
-    /** Call with what new terminals were just given; `''` when the proxy was removed. */
+    /** Call with what new terminals get from now on; `''` for no proxy. */
     terminalProxyWritten(httpUrl: string, httpsUrl: string): void;
 }
 

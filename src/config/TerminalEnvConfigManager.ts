@@ -21,14 +21,22 @@ interface TerminalEnvMutationOptions {
     applyAtProcessCreation?: boolean;
 }
 
+/** `''` for no proxy. The URLs may carry credentials. */
+export interface ProxyByScheme {
+    httpUrl: string;
+    httpsUrl: string;
+}
+
 export interface TerminalEnvConfigOptions {
     includeLowercase?: boolean;
     noProxy?: string;
     maskOnUnset?: boolean;
     description?: string;
+    /** What new terminals start from; default: the environment of VS Code. */
+    inheritedEnvironment?: Readonly<Record<string, string | undefined>>;
     /**
-     * Called after the variables were written, with what new terminals now get
-     * (`''` when the proxy was removed). The URLs may carry credentials.
+     * Called after the variables were written, with what new terminals now get:
+     * after a removal, that is `proxyWhenOff`. The URLs may carry credentials.
      */
     onProxyWritten?: (httpUrl: string, httpsUrl: string) => void;
 }
@@ -129,7 +137,7 @@ export class TerminalEnvConfigManager {
                     this.envCollection.replace(variable, '', this.mutationOptions());
                 }
                 this.deleteUnownedOptionalMutators();
-                this.options.onProxyWritten?.('', '');
+                this.reportProxyWhenOff();
                 return { success: true };
             }
 
@@ -142,7 +150,7 @@ export class TerminalEnvConfigManager {
                 this.envCollection.delete(variable);
             }
             this.deleteUnownedOptionalMutators();
-            this.options.onProxyWritten?.('', '');
+            this.reportProxyWhenOff();
 
             return { success: true };
         } catch (error) {
@@ -150,6 +158,26 @@ export class TerminalEnvConfigManager {
             Logger.error('Failed to unset terminal environment proxy:', error);
             return { success: false, error: errorMessage, errorType: 'UNKNOWN' };
         }
+    }
+
+    /**
+     * The proxy of new terminals while Off. Without masking, Off only removes the
+     * override, so a proxy that VS Code itself inherited is in effect again.
+     */
+    proxyWhenOff(): ProxyByScheme {
+        if (this.options.maskOnUnset) {
+            return { httpUrl: '', httpsUrl: '' };
+        }
+        const environment = this.options.inheritedEnvironment ?? process.env;
+        return {
+            httpUrl: environment.HTTP_PROXY || environment.http_proxy || '',
+            httpsUrl: environment.HTTPS_PROXY || environment.https_proxy || ''
+        };
+    }
+
+    private reportProxyWhenOff(): void {
+        const { httpUrl, httpsUrl } = this.proxyWhenOff();
+        this.options.onProxyWritten?.(httpUrl, httpsUrl);
     }
 
     async cleanupStaleProxyMutators(): Promise<OperationResult> {
