@@ -1,6 +1,6 @@
 # Change Log
 
-## [Unreleased]
+## [3.2.28] - 2026-12-23
 
 ### Added
 - When the proxy changes while Codex is running, otak-proxy now tells you that Codex still uses the old settings, which can leave it showing "Reconnecting". A button reloads the window for the Codex extension, or restarts the shared Codex background server in a new terminal. Nothing is restarted until you click. Set `otakProxy.notificationLevel` to `"off"` to turn the notices off (#181).
