@@ -459,7 +459,8 @@ export class ProxyMonitor extends EventEmitter {
         if (!result.startedGeneration || !this.reportsProxyChange(result)) {
             return undefined;
         }
-        return { startedGeneration: result.startedGeneration, routing: detectionSplitRoutingIdentity(result) };
+        const { kind, httpUrl, httpsUrl, bypass } = result;
+        return { startedGeneration: result.startedGeneration, routing: { kind, httpUrl, httpsUrl, bypass } };
     }
 
     private emitProxyChangeIfNeeded(result: ProxyDetectionResult, trigger: ProxyCheckTrigger): void {

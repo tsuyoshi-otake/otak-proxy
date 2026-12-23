@@ -6,11 +6,11 @@ import { InputSanitizer } from '../validation/InputSanitizer';
 
 function stubI18n(): I18nManager {
     const messages: Record<string, string> = {
-        'statusbar.autoOff': 'Auto: OFF',
-        'statusbar.autoNoProxy': 'Auto: No system proxy',
-        'statusbar.autoUnsupported': 'Auto: {kind} unsupported',
-        'statusbar.autoFallback': 'Auto (Fallback): {url}',
-        'statusbar.autoFallbackIgnoringAutoConfig': 'Auto (Fallback, ignoring {kind}): {url}',
+        'statusbar.autoOff': 'On (waiting)',
+        'statusbar.autoNoProxy': 'On (No system proxy)',
+        'statusbar.autoUnsupported': 'On ({kind} unsupported)',
+        'statusbar.autoWithUrl': 'On ({url})',
+        'statusbar.proxyOn': 'On',
         'statusbar.tooltip.autoOff': 'auto off',
         'statusbar.tooltip.autoModeNoProxy': 'no proxy',
         'statusbar.tooltip.autoUnsupported': 'unsupported {kind}',
@@ -42,12 +42,12 @@ suite('StatusBarDisplay auto-config (#58)', () => {
 
         const display = getStatusBarDisplay(state, true, i18n, sanitizer);
         assert.ok(display.text.includes('PAC unsupported'));
-        assert.ok(!display.text.includes('OFF'));
+        assert.ok(!display.text.includes('waiting'));
         assert.ok(!display.text.includes('No system proxy'));
         assert.ok(display.text.startsWith('$(warning)'));
     });
 
-    test('fallback that ignores PAC says so', () => {
+    test('fallback that ignores PAC says so in the tooltip; the bar says only On and the URL (#182)', () => {
         const state: ProxyState = {
             mode: ProxyMode.Auto,
             usingFallbackProxy: true,
@@ -58,8 +58,7 @@ suite('StatusBarDisplay auto-config (#58)', () => {
         };
 
         const display = getStatusBarDisplay(state, true, i18n, sanitizer);
-        assert.ok(display.text.includes('ignoring PAC'));
-        assert.ok(display.text.includes('http://manual.example:3128'));
-        assert.ok(!display.text.includes('No system proxy'));
+        assert.strictEqual(display.text, '$(plug) On (http://manual.example:3128/)');
+        assert.strictEqual(display.statusText, 'ignoring PAC http://manual.example:3128/');
     });
 });

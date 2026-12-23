@@ -17,6 +17,11 @@ export function getActivityDisplay(activity: ProxyActivity, i18n: I18nManager): 
     return { text: `$(sync~spin) ${statusText}`, statusText };
 }
 
+/** Users choose On or Off (#182); Auto and Manual are internal names for On. */
+export function getOnOffLabel(mode: ProxyMode, i18n: I18nManager): string {
+    return i18n.t(mode === ProxyMode.Off ? 'statusbar.modeOff' : 'statusbar.modeOn');
+}
+
 export function getStatusBarDisplay(
     state: ProxyState,
     showUrl: boolean,
@@ -89,6 +94,16 @@ export function getUrlDisplay(
     return showUrl ? sanitizer.maskPassword(url) : i18n.t('statusbar.urlHidden');
 }
 
+/**
+ * On with an address. The bar says only On and the URL (#182); whether the
+ * address is the system proxy or the fallback is told in the tooltip.
+ */
+function getOnText(url: string, showUrl: boolean, i18n: I18nManager, sanitizer: InputSanitizer): string {
+    return showUrl
+        ? i18n.t('statusbar.autoWithUrl', { url: getUrlDisplay(url, showUrl, i18n, sanitizer) })
+        : i18n.t('statusbar.proxyOn');
+}
+
 function getAutoDisplay(
     state: ProxyState,
     activeUrl: string,
@@ -117,14 +132,15 @@ function getAutoDisplay(
 
     if (state.usingFallbackProxy && state.fallbackProxyUrl) {
         const fallbackDisplay = getUrlDisplay(state.fallbackProxyUrl, showUrl, i18n, sanitizer);
+        const onText = getOnText(state.fallbackProxyUrl, showUrl, i18n, sanitizer);
         if (unsupportedKind) {
             return {
-                text: `$(plug) ${i18n.t('statusbar.autoFallbackIgnoringAutoConfig', { kind: unsupportedKind, url: fallbackDisplay })}`,
+                text: `$(plug) ${onText}`,
                 statusText: i18n.t('statusbar.tooltip.autoFallbackIgnoringAutoConfig', { kind: unsupportedKind, url: fallbackDisplay })
             };
         }
         return {
-            text: `${autoIcon(state, state.fallbackProxyUrl, '$(plug)')} ${i18n.t('statusbar.autoFallback', { url: fallbackDisplay })}`,
+            text: `${autoIcon(state, state.fallbackProxyUrl, '$(plug)')} ${onText}`,
             statusText: i18n.t('statusbar.tooltip.autoFallback', { url: fallbackDisplay })
         };
     }
@@ -139,7 +155,7 @@ function getAutoDisplay(
     if (activeUrl) {
         const urlDisplay = getUrlDisplay(activeUrl, showUrl, i18n, sanitizer);
         return {
-            text: `${autoIcon(state, activeUrl, '$(sync)')} ${i18n.t('statusbar.autoWithUrl', { url: urlDisplay })}`,
+            text: `${autoIcon(state, activeUrl, '$(sync)')} ${getOnText(activeUrl, showUrl, i18n, sanitizer)}`,
             statusText: i18n.t('statusbar.tooltip.autoModeUsing', { url: urlDisplay })
         };
     }
@@ -173,7 +189,7 @@ function getManualDisplay(
 
     const urlDisplay = getUrlDisplay(activeUrl, showUrl, i18n, sanitizer);
     return {
-        text: `$(plug) ${i18n.t('statusbar.manualWithUrl', { url: urlDisplay })}`,
+        text: `$(plug) ${getOnText(activeUrl, showUrl, i18n, sanitizer)}`,
         statusText: i18n.t('statusbar.tooltip.manualModeUsing', { url: urlDisplay })
     };
 }

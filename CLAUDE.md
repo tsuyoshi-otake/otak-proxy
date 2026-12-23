@@ -98,7 +98,7 @@ Assurance evidence is generated on a developer machine and committed, so it must
 ## Docs Policy (README / steering)
 - Status bar illustrations in docs are ASCII diagrams, not UI screenshots. Screenshots go stale silently; ASCII diagrams are diffable and reviewed with the code.
 - When changing status bar text/icons (`src/ui/StatusBarDisplay.ts` or `statusbar.*` strings in `src/i18n/locales/en.json`), update the ASCII state diagrams in `README.md` in the same change.
-- The toggle is two-state (Off ↔ Auto). Manual is not a mode: a URL from `otak: Configure Manual Proxy` is the Auto fallback. Docs must not describe a 3-mode toggle.
+- The toggle is two-state, and users see it as Off ↔ On (#182). `auto` is the internal and diagnostics name of On; UI strings and docs do not call it Auto. Manual is not a mode: a URL from `otak: Configure Manual Proxy` is the fallback while On. Docs must not describe a 3-mode toggle.
 
 ### VS Code extension-host tests
 - Default behavior: run only VS Code-dependent tests (auto-detected by scanning built `out/test/**/*.test.js` for `import/require('vscode')`).

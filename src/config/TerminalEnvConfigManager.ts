@@ -26,6 +26,11 @@ export interface TerminalEnvConfigOptions {
     noProxy?: string;
     maskOnUnset?: boolean;
     description?: string;
+    /**
+     * Called after the variables were written, with what new terminals now get
+     * (`''` when the proxy was removed). The URLs may carry credentials.
+     */
+    onProxyWritten?: (httpUrl: string, httpsUrl: string) => void;
 }
 
 const UPPER_PROXY_ENV_VARS = ['HTTP_PROXY', 'HTTPS_PROXY'] as const;
@@ -107,6 +112,7 @@ export class TerminalEnvConfigManager {
             }
 
             this.deleteUnownedOptionalMutators();
+            this.options.onProxyWritten?.(httpUrl, httpsUrl);
 
             return { success: true };
         } catch (error) {
@@ -123,6 +129,7 @@ export class TerminalEnvConfigManager {
                     this.envCollection.replace(variable, '', this.mutationOptions());
                 }
                 this.deleteUnownedOptionalMutators();
+                this.options.onProxyWritten?.('', '');
                 return { success: true };
             }
 
@@ -135,6 +142,7 @@ export class TerminalEnvConfigManager {
                 this.envCollection.delete(variable);
             }
             this.deleteUnownedOptionalMutators();
+            this.options.onProxyWritten?.('', '');
 
             return { success: true };
         } catch (error) {

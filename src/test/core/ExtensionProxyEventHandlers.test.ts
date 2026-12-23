@@ -8,7 +8,7 @@ import { ProxyMode, ProxyState } from '../../core/types';
 import { isProxyEndpointReachable, TestResult } from '../../utils/ProxyUtils';
 import type { ManualFallbackOutcome } from '../../core/SystemProxyUpdateService';
 import { InputSanitizer } from '../../validation/InputSanitizer';
-import { detectionSplitRoutingIdentity, splitRoutingIdentity } from '../../config/DetectedProxyValue';
+import { splitApplyOptionsFromState, stateHoldsRouting } from '../../config/DetectedProxyValue';
 import type { ReportedProxyChange } from '../../utils/ProxyTestTypes';
 
 suite('ExtensionProxyEventHandlers Tests', () => {
@@ -1108,7 +1108,7 @@ suite('ExtensionProxyEventHandlers Tests', () => {
          * proxyChanged, which carries the test result.
          */
         suite('a routing change left to proxyChanged (#102)', () => {
-            const newRouting = detectionSplitRoutingIdentity(splitChange);
+            const newRouting: ReportedProxyChange['routing'] = splitChange;
             /** The marker the monitor puts on the events of a check that reports proxyChanged. */
             const reported = (routing = newRouting): ReportedProxyChange => ({
                 startedGeneration: captureLogicalGeneration(state),
@@ -1225,7 +1225,7 @@ suite('ExtensionProxyEventHandlers Tests', () => {
                 // For example a check that reports only a respelled URL.
                 state = offState({ autoProxyKind: 'perSchemeProxy', autoHttpProxyUrl: primary, autoHttpsProxyUrl: secure2 });
                 useRevisionedStore();
-                assert.strictEqual(splitRoutingIdentity(state), newRouting, 'precondition: the routing is already saved');
+                assert.ok(stateHoldsRouting(state, newRouting), 'precondition: the routing is already saved');
 
                 await handleProxyTestComplete(context, startup(), inCheck(success.make(primary), reported()));
 
@@ -1257,7 +1257,7 @@ suite('ExtensionProxyEventHandlers Tests', () => {
                 state = autoOnUnreachable();
                 useRevisionedStore();
 
-                await handleProxyStateChanged(context, flipToReachable(reported(splitRoutingIdentity(state))));
+                await handleProxyStateChanged(context, flipToReachable(reported(splitApplyOptionsFromState(state) ?? {})));
 
                 sinon.assert.calledOnceWithExactly(applyProxySettingsStub, primary, true, sinon.match({ silent: true }));
             });

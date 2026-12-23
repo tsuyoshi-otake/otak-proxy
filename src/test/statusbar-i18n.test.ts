@@ -21,19 +21,15 @@ suite('Status Bar Internationalization Test Suite', () => {
 
         // Test Auto mode with URL
         const autoWithUrl = i18nManager.t('statusbar.autoWithUrl', { url: 'http://proxy:8080' });
-        assert.strictEqual(autoWithUrl, 'Auto: http://proxy:8080');
+        assert.strictEqual(autoWithUrl, 'Proxy: On (http://proxy:8080)');
 
         // Test Auto mode without URL
         const autoNoProxy = i18nManager.t('statusbar.autoNoProxy');
-        assert.strictEqual(autoNoProxy, 'Auto: No system proxy');
-
-        // Test Manual mode with URL
-        const manualWithUrl = i18nManager.t('statusbar.manualWithUrl', { url: 'http://proxy:8080' });
-        assert.strictEqual(manualWithUrl, 'Manual: http://proxy:8080');
+        assert.strictEqual(autoNoProxy, 'Proxy: On (no system proxy)');
 
         // Test Manual mode without URL
         const manualNotConfigured = i18nManager.t('statusbar.manualNotConfigured');
-        assert.strictEqual(manualNotConfigured, 'Manual: Not configured');
+        assert.strictEqual(manualNotConfigured, 'Proxy: On (not configured)');
 
         // Test Off mode
         const proxyOff = i18nManager.t('statusbar.proxyOff');
@@ -46,19 +42,15 @@ suite('Status Bar Internationalization Test Suite', () => {
 
         // Test Auto mode with URL
         const autoWithUrl = i18nManager.t('statusbar.autoWithUrl', { url: 'http://proxy:8080' });
-        assert.strictEqual(autoWithUrl, 'Auto: http://proxy:8080');
+        assert.strictEqual(autoWithUrl, 'Proxy: On (http://proxy:8080)');
 
         // Test Auto mode without URL
         const autoNoProxy = i18nManager.t('statusbar.autoNoProxy');
-        assert.strictEqual(autoNoProxy, 'Auto: システムproxyなし');
-
-        // Test Manual mode with URL
-        const manualWithUrl = i18nManager.t('statusbar.manualWithUrl', { url: 'http://proxy:8080' });
-        assert.strictEqual(manualWithUrl, 'Manual: http://proxy:8080');
+        assert.strictEqual(autoNoProxy, 'Proxy: On (システムproxyなし)');
 
         // Test Manual mode without URL
         const manualNotConfigured = i18nManager.t('statusbar.manualNotConfigured');
-        assert.strictEqual(manualNotConfigured, 'Manual: 未設定');
+        assert.strictEqual(manualNotConfigured, 'Proxy: On (未設定)');
 
         // Test Off mode
         const proxyOff = i18nManager.t('statusbar.proxyOff');
@@ -75,7 +67,7 @@ suite('Status Bar Internationalization Test Suite', () => {
 
         // Test tooltip fields
         const currentMode = i18nManager.t('statusbar.tooltip.currentMode');
-        assert.strictEqual(currentMode, 'Current Mode');
+        assert.strictEqual(currentMode, 'Proxy');
 
         const status = i18nManager.t('statusbar.tooltip.status');
         assert.strictEqual(status, 'Status');
@@ -109,7 +101,7 @@ suite('Status Bar Internationalization Test Suite', () => {
 
         // Test tooltip fields
         const currentMode = i18nManager.t('statusbar.tooltip.currentMode');
-        assert.strictEqual(currentMode, '現在のモード');
+        assert.strictEqual(currentMode, 'Proxy');
 
         const status = i18nManager.t('statusbar.tooltip.status');
         assert.strictEqual(status, 'ステータス');
@@ -139,17 +131,17 @@ suite('Status Bar Internationalization Test Suite', () => {
 
         // Test Auto mode status messages
         const autoModeUsing = i18nManager.t('statusbar.tooltip.autoModeUsing', { url: 'http://proxy:8080' });
-        assert.strictEqual(autoModeUsing, 'Auto Mode - Using system proxy: http://proxy:8080');
+        assert.strictEqual(autoModeUsing, 'Using system proxy: http://proxy:8080');
 
         const autoModeNoProxy = i18nManager.t('statusbar.tooltip.autoModeNoProxy');
-        assert.strictEqual(autoModeNoProxy, 'Auto Mode - No system proxy detected');
+        assert.strictEqual(autoModeNoProxy, 'No system proxy detected');
 
         // Test Manual mode status messages
         const manualModeUsing = i18nManager.t('statusbar.tooltip.manualModeUsing', { url: 'http://proxy:8080' });
-        assert.strictEqual(manualModeUsing, 'Manual Mode - Using: http://proxy:8080');
+        assert.strictEqual(manualModeUsing, 'Using: http://proxy:8080');
 
         const manualModeNotConfigured = i18nManager.t('statusbar.tooltip.manualModeNotConfigured');
-        assert.strictEqual(manualModeNotConfigured, 'Manual Mode - No proxy configured');
+        assert.strictEqual(manualModeNotConfigured, 'No proxy configured');
 
         // Test Off mode status message
         const proxyDisabled = i18nManager.t('statusbar.tooltip.proxyDisabled');
@@ -162,17 +154,17 @@ suite('Status Bar Internationalization Test Suite', () => {
 
         // Test Auto mode status messages
         const autoModeUsing = i18nManager.t('statusbar.tooltip.autoModeUsing', { url: 'http://proxy:8080' });
-        assert.strictEqual(autoModeUsing, 'Autoモード - システムproxyを使用中: http://proxy:8080');
+        assert.strictEqual(autoModeUsing, 'システムproxyを使用中: http://proxy:8080');
 
         const autoModeNoProxy = i18nManager.t('statusbar.tooltip.autoModeNoProxy');
-        assert.strictEqual(autoModeNoProxy, 'Autoモード - システムproxyが検出されていません');
+        assert.strictEqual(autoModeNoProxy, 'システムproxyが検出されていません');
 
         // Test Manual mode status messages
         const manualModeUsing = i18nManager.t('statusbar.tooltip.manualModeUsing', { url: 'http://proxy:8080' });
-        assert.strictEqual(manualModeUsing, 'Manualモード - 使用中: http://proxy:8080');
+        assert.strictEqual(manualModeUsing, '使用中: http://proxy:8080');
 
         const manualModeNotConfigured = i18nManager.t('statusbar.tooltip.manualModeNotConfigured');
-        assert.strictEqual(manualModeNotConfigured, 'Manualモード - Proxyが設定されていません');
+        assert.strictEqual(manualModeNotConfigured, 'Proxyが設定されていません');
 
         // Test Off mode status message
         const proxyDisabled = i18nManager.t('statusbar.tooltip.proxyDisabled');
@@ -185,7 +177,7 @@ suite('Status Bar Internationalization Test Suite', () => {
 
         // Test command link labels
         const toggleMode = i18nManager.t('statusbar.link.toggleMode');
-        assert.strictEqual(toggleMode, 'Toggle Mode');
+        assert.strictEqual(toggleMode, 'Turn On/Off');
 
         const configureManual = i18nManager.t('statusbar.link.configureManual');
         assert.strictEqual(configureManual, 'Configure Manual');
@@ -203,7 +195,7 @@ suite('Status Bar Internationalization Test Suite', () => {
 
         // Test command link labels
         const toggleMode = i18nManager.t('statusbar.link.toggleMode');
-        assert.strictEqual(toggleMode, 'モードを切り替え');
+        assert.strictEqual(toggleMode, 'On / Offを切り替え');
 
         const configureManual = i18nManager.t('statusbar.link.configureManual');
         assert.strictEqual(configureManual, '手動設定');

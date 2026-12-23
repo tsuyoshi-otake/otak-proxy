@@ -1,5 +1,5 @@
 import * as crypto from 'crypto';
-import { splitRoutingIdentity } from '../config/DetectedProxyValue';
+import { splitRoutingIdentity, withStoredDetectionCredentials } from '../config/DetectedProxyValue';
 import { Logger } from '../utils/Logger';
 import { commitUnlessStale, FenceOwner, publishUnlessStale, StateWriter } from './GenerationFence';
 import { captureLogicalGeneration, sameLogicalIdentity } from './LogicalGeneration';
@@ -60,15 +60,20 @@ const CLEAR_PENDING_MAX_ATTEMPTS = 3;
  * flag alone. A call without a token may only clear a flag that carries
  * none — the behaviour a call site had before ownership travelled with the
  * write.
+ *
+ * A caller that adopted a detection passes the URLs as detected, without
+ * credentials, while the stored state returns them with the ones stored for
+ * their addresses. That is the same state, not another writer's (#180).
  */
 export async function clearPendingThenPublish(
     context: ApplyConvergenceContext,
     owner: FenceOwner,
-    desired: ProxyState,
+    decided: ProxyState,
     pendingToken?: string
 ): Promise<void> {
     const manager = context.proxyStateManager;
     const afterApply = await manager.getState();
+    const desired = withStoredDetectionCredentials(decided, afterApply);
     const desiredIdentity = captureLogicalGeneration({ ...desired, revision: afterApply.revision });
     // The clear's bar is stricter than the logical identity a stale
     // result is judged by: a commit that only re-routes the same primary

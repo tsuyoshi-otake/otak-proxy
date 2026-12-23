@@ -389,7 +389,7 @@ suite('Credential consent judges every URL in the plan (#108)', () => {
             assert.strictEqual(showWarning.callCount, 1, 'no second prompt for the re-apply');
         });
 
-        test('Deny records nothing, keeps the marker and shows Auto (blocked)', async () => {
+        test('Deny records nothing, keeps the marker and shows On (blocked)', async () => {
             const harness = createHarness();
             wireConsentReapply(harness);
             await harness.stateManager.saveState(splitState());

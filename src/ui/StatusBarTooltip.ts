@@ -4,7 +4,7 @@ import { I18nManager } from '../i18n/I18nManager';
 import { InputSanitizer } from '../validation/InputSanitizer';
 import { Logger } from '../utils/Logger';
 import type { LastCheckInfo, MonitorState } from './StatusBarManager';
-import { getUrlDisplay } from './StatusBarDisplay';
+import { getUrlDisplay, getOnOffLabel } from './StatusBarDisplay';
 
 export interface StatusBarTooltipOptions {
     state: Pick<ProxyState, 'mode' | 'manualProxyUrl' | 'autoProxyUrl' | 'usingFallbackProxy' |
@@ -28,7 +28,7 @@ export function buildStatusBarTooltip(options: StatusBarTooltipOptions): vscode.
 
     tooltip.appendMarkdown(`**${options.i18n.t('statusbar.tooltip.title')}**\n\n`);
     if (!options.activity) {
-        appendKeyValue(tooltip, options.i18n.t('statusbar.tooltip.currentMode'), options.state.mode.toUpperCase());
+        appendKeyValue(tooltip, options.i18n.t('statusbar.tooltip.currentMode'), getOnOffLabel(options.state.mode, options.i18n));
     }
     appendKeyValue(tooltip, options.i18n.t('statusbar.tooltip.status'), options.statusText);
 
