@@ -94,16 +94,16 @@ suite('I18nManager Property Tests', () => {
                 paramValueArb,
                 (_paramKey, _paramValue) => {
                     // Test with actual translation that has placeholders
-                    // Using 'message.proxyWorks' which has {mode} and {url}
-                    const result = i18n.t('message.proxyWorks', { mode: 'Manual', url: 'http://test:8080' });
+                    // Using a message that has two placeholders, {kind} and {url}
+                    const result = i18n.t('statusbar.tooltip.autoFallbackIgnoringAutoConfig', { kind: 'WPAD', url: 'http://test:8080' });
                     
                     // Verify that placeholders are replaced
-                    assert.ok(!result.includes('{mode}'), 
-                        `Placeholder {mode} should be replaced in: ${result}`);
+                    assert.ok(!result.includes('{kind}'), 
+                        `Placeholder {kind} should be replaced in: ${result}`);
                     assert.ok(!result.includes('{url}'), 
                         `Placeholder {url} should be replaced in: ${result}`);
-                    assert.ok(result.includes('Manual'), 
-                        `Result should contain 'Manual': ${result}`);
+                    assert.ok(result.includes('WPAD'), 
+                        `Result should contain 'WPAD': ${result}`);
                     assert.ok(result.includes('http://test:8080'), 
                         `Result should contain 'http://test:8080': ${result}`);
                 }

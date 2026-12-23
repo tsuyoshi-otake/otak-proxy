@@ -5,6 +5,7 @@ import { executeImportProxy } from '../../commands/ImportProxyCommand';
 import { CommandContext } from '../../commands/types';
 import { ProxyMode, ProxyState, StateCommitResult, stateRevision } from '../../core/types';
 import { I18nManager } from '../../i18n/I18nManager';
+import { runProxyApplyAttempt } from '../../remediation/ProxyApplyAttempt';
 import * as DetectUtils from '../../utils/SystemProxyDetectionUtils';
 import * as ConnectionTest from '../../utils/ProxyConnectionTest';
 import { createRealStateManager } from '../realProxyStateManager';
@@ -695,6 +696,38 @@ suite('ImportProxyCommand Unit Tests', () => {
             assert.strictEqual(h.published[0].lastError, 'git config failed',
                 'the publish carries the failure the apply recorded');
             assert.strictEqual(after.convergencePending, false);
+        });
+
+        test('Use Auto Mode applies the credentials stored for the detected address and converges (#180)', async () => {
+            detectStub.resolves('http://detected.example:8080');
+            const h = await realContext({
+                mode: ProxyMode.Off,
+                manualProxyUrl: 'http://alice:s3cret@detected.example:8080'
+            });
+            showInformationMessageStub.resolves(i18n.t('action.useAutoMode'));
+            h.ctx.applyProxySettings = async (url, enabled) => (await runProxyApplyAttempt(
+                { getState: h.ctx.getProxyState, saveState: h.ctx.saveProxyState, commitState: h.ctx.commitProxyState },
+                async (writtenUrl, shouldEnable) => {
+                    h.applyCalls.push({ url: writtenUrl, enabled: shouldEnable });
+                    return {
+                        success: true,
+                        enabled: shouldEnable,
+                        proxyUrl: writtenUrl,
+                        results: { gitSuccess: true, vscodeSuccess: true, npmSuccess: true, terminalEnvSuccess: true },
+                        errors: []
+                    };
+                },
+                undefined, url, enabled, 'manual'
+            )).success;
+
+            await executeImportProxy(h.ctx);
+            const after = await h.readState();
+
+            assert.deepStrictEqual(h.applyCalls, [{ url: 'http://alice:s3cret@detected.example:8080', enabled: true }]);
+            assert.strictEqual(after.lastError, undefined);
+            assert.strictEqual(after.convergencePending, false);
+            assert.strictEqual(h.published.length, 1, 'the applied state reaches the other windows');
+            assert.ok(!JSON.stringify(h.notifications).includes('s3cret'));
         });
 
         test('a save that loses every compare-and-set race reports failure and writes no setting', async () => {

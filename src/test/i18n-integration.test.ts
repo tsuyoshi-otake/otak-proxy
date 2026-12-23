@@ -167,22 +167,12 @@ suite('I18n Integration Tests', () => {
      * Requirements: 4.1, 4.2, 4.3, 4.4, 4.5
      */
     suite('Status Bar Localization', () => {
-        test('should translate status bar text for Auto mode in Japanese', () => {
+        test('should translate status bar text for On in Japanese', () => {
             i18n.initialize('ja');
-            
-            // Test Auto mode status
-            const autoStatus = i18n.t('statusbar.autoWithProxy', { url: 'http://proxy:8080' });
-            assert.ok(autoStatus.includes('Auto'), 'Should contain "Auto"');
-            assert.ok(autoStatus.includes('http://proxy:8080'), 'Should contain the URL');
-        });
 
-        test('should translate status bar text for Manual mode in English', () => {
-            i18n.initialize('en');
-            
-            // Test Manual mode status
-            const manualStatus = i18n.t('statusbar.manualWithProxy', { url: 'http://proxy:8080' });
-            assert.ok(manualStatus.includes('Manual'), 'Should contain "Manual"');
-            assert.ok(manualStatus.includes('http://proxy:8080'), 'Should contain the URL');
+            const onStatus = i18n.t('statusbar.autoWithUrl', { url: 'http://proxy:8080' });
+            assert.ok(onStatus.includes('On'), 'Should contain "On"');
+            assert.ok(onStatus.includes('http://proxy:8080'), 'Should contain the URL');
         });
 
         test('should translate status bar text for Off mode', () => {
@@ -203,7 +193,7 @@ suite('I18n Integration Tests', () => {
             const status = i18n.t('statusbar.tooltip.status');
             
             assert.ok(proxyConfig.includes('Proxy'), 'Should translate proxy configuration');
-            assert.ok(currentMode.includes('Mode'), 'Should translate current mode');
+            assert.strictEqual(currentMode, 'Proxy', 'Should label the On / Off line');
             assert.ok(status.length > 0, 'Should translate status');
         });
 
@@ -211,7 +201,7 @@ suite('I18n Integration Tests', () => {
             i18n.initialize('ja');
             
             // Test command link labels
-            const toggleMode = i18n.t('statusbar.tooltip.toggleMode');
+            const toggleMode = i18n.t('statusbar.link.toggleMode');
             const configureManual = i18n.t('statusbar.tooltip.configureManual');
             const importSystem = i18n.t('statusbar.tooltip.importSystem');
             const testProxy = i18n.t('statusbar.tooltip.testProxy');
@@ -368,13 +358,13 @@ suite('I18n Integration Tests', () => {
             const command = i18n.t('command.toggleProxy');
             const action = i18n.t('action.configureManual');
             const message = i18n.t('message.proxyConfigured', { url: 'http://proxy:8080' });
-            const statusbar = i18n.t('statusbar.autoWithProxy', { url: 'http://proxy:8080' });
+            const statusbar = i18n.t('statusbar.autoWithUrl', { url: 'http://proxy:8080' });
             
             // Step 3: Verify all translations are in Japanese
             assert.ok(command.length > 0, 'Should translate command');
             assert.ok(action.length > 0, 'Should translate action');
             assert.ok(message.includes('http://proxy:8080'), 'Should translate message with params');
-            assert.ok(statusbar.includes('Auto'), 'Should translate statusbar');
+            assert.ok(statusbar.includes('On'), 'Should translate statusbar');
         });
 
         test('should handle complete workflow in English', () => {
@@ -386,13 +376,13 @@ suite('I18n Integration Tests', () => {
             const command = i18n.t('command.toggleProxy');
             const action = i18n.t('action.configureManual');
             const message = i18n.t('message.proxyConfigured', { url: 'http://proxy:8080' });
-            const statusbar = i18n.t('statusbar.autoWithProxy', { url: 'http://proxy:8080' });
+            const statusbar = i18n.t('statusbar.autoWithUrl', { url: 'http://proxy:8080' });
             
             // Step 3: Verify all translations are in English
             assert.ok(command.includes('Toggle Proxy'), 'Should translate command');
             assert.ok(action.includes('Manual'), 'Should translate action');
             assert.ok(message.includes('http://proxy:8080'), 'Should translate message with params');
-            assert.ok(statusbar.includes('Auto'), 'Should translate statusbar');
+            assert.ok(statusbar.includes('On'), 'Should translate statusbar');
         });
 
         test('should handle language switching', () => {

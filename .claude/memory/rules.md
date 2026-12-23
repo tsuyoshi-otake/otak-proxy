@@ -6,20 +6,22 @@
 
 - **実装に触る前に、緑のベースラインを記録する。**
   `npm run test:unit:parallel` と `npm test`（VS Code host）の両方。
-  VS Code host には現在 **7 件の既存失敗**がある: `ExtensionInitializer` の「serializes adjacent test and
-  reachability events without rolling back test metadata」、`SystemProxyUpdateService` の「Auto + unsupported PAC +
-  reachable fallback」、`ProxyOwnership.integration` 3、`FailureInjection.integration` の「F-PARTIAL-WRITE-001」、
-  `ProxyRuntimeDiagnostics` の「terminal observation reports ownedVars」。自分の変更のせいだと誤診しないこと。
-  #108 項目 3 より前は 9 件だった。`ExtensionInitializer` の「should mark startup test as pending when in Auto mode」と
-  「should start ProxyMonitor when monitoring starts in Auto mode」は、double の `commitState` に本物の契約を
-  持たせてから通る。
+  2026-12-22（v3.2.27）の基準は、並列レーンも VS Code host も失敗 0 件（host は 779 passing）。以前の「host の既存失敗
+  7 件」はもうない。直列の `npm run test:unit` だけは、`UnadoptedProxyChange.flow.test.ts` の 3 件で落ちる
+  （`ProxyRuntimeDiagnostics.requiresAuth.test.ts` が共有の shim を読み込み時に書き換えるため。未修正）。
   切り分けは `git stash -u` → HEAD で再実行 → 失敗集合を diff。
   rubric に書くスクリプトの合否（`npm run verify:traceability` など）も、main で 1 回走らせてから書く。期待は
   「main と同じ結果で、増やさない」の形にする。`verify:traceability` は main でも exit 1（2026-09-05 から孤立した
   stable test ID が 5 件。CI はこのスクリプトを実行しない）で、#108 項目 4 の C8 は「exit 0」と書いたため、無関係の
   既存の問題で fail になった（独立検証が `git archive main` で同じ 5 件を確かめた）。
 
-- **CI（`ci.yml`）が流すのは `test:unit:parallel` と `test:smoke` だけで、`from 'vscode'` を import するテストは CI で走らない。** `scripts/run-unit-tests.mjs` の `isVscodeDependentTestFile` が、`vscode` を import するファイルと `.integration.` を unit lane から外す。smoke は `@smoke` を付けたテスト（`extension.test.ts` の 4 件）だけ。`SystemProxyUpdateService.test.ts`、`AutoOffFallback.flow.test.ts`（#152、#158 の回帰テスト）、`ExtensionInitializer` のテストは host lane（`npm test`）でしか走らない。CI が緑でも、これらは検証されていない。Auto の fallback や Auto: OFF を触る変更は、host lane をローカルで流して、上の既知 7 件との差を取るまで検証したことにしない。host なしで速く回すなら、直接 mocha に shim を付ける（`--require scripts/vscode-shim.cjs`、これらのファイルも走る）— verified by: #158 の `test:mvp` の unit lane の出力に `#158` の行も `SystemProxyUpdateService Tests` の行も 0 件。同じファイルを shim 付きの直接 mocha で回すと走った（#158）。
+- **`from 'vscode'` を import するテストは unit lane では走らない。** `scripts/run-unit-tests.mjs` の `isVscodeDependentTestFile` が、`vscode` を import するファイルと `.integration.` を外す。`SystemProxyUpdateService.test.ts`、`AutoOffFallback.flow.test.ts`（#152、#158 の回帰テスト）、`ExtensionInitializer` のテストは host lane（`npm test`）でしか走らない。CI では `extension-host-tests` ジョブが host lane の全体を流す（#160 から）。Auto の fallback や Auto: OFF を触る変更は、host lane をローカルでも流してから検証済みとする。host なしで速く回すなら、直接 mocha に shim を付ける（`--require scripts/vscode-shim.cjs`、これらのファイルも走る）— verified by: #158、#160。
+
+- **CI の unit は並列レーンだけなので、直列の `npm run test:unit` だけが落ちる壊れ方は CI に出ない。** 共有の shim を書き換えるテストは、モジュールの読み込み時ではなく `suiteSetup` で書き換える — verified by: 2026-12-22 の調査（143 ファイルを 1 つずつ組にして、原因の 1 ファイルを特定）。
+
+- **Git / npm / pip の書き手の 1 つで失敗の扱いを直したら、残りにも同じ失敗を注入して確かめる。** #138 は Git の時間切れだけを直し、npm と pip では、時間切れの書き込みが残した値を Off が消せない穴が残った — verified by: 2026-12-22 の調査（本物の `ProxyApplier` で apply → 時間切れ → Off）。
+
+- **mode を廃止・移行したら、その mode を条件にする分岐を全部 grep する。** Manual を Auto に移行した後も `mode === Manual` の適用条件が Configure と `settings.json` の経路に残り、使用中の fallback を変えても適用されない — verified by: 2026-12-22 の調査。
 
 - **`npm run test:unit:parallel` は `--bail` 付き。** 失敗の全体像が見えない。
   全件を見たいときは `out/test/**/*.test.js` から VS Code 依存と `.integration.` を除いた
@@ -461,7 +463,7 @@
   タグは annotated で `Release vX.Y.Z`。PR を main に merge してから main HEAD に打つ。
 
 - **`vsce publish` / `ovsx publish` の成功ログは「アップロード成功」であって「公開反映」ではない。**
-  実測で Open VSX 約 3〜6 分 / Marketplace 約 5〜9 分の遅延がある（v3.2.14 は約 7 分。v3.2.20 は workflow の完了から Open VSX 4〜6 分、Marketplace 6〜8.5 分。v3.2.22 は Open VSX 約 2 分、Marketplace 約 6 分。v3.2.23 は Open VSX 約 2 分、Marketplace 約 7 分。v3.2.24 は publish の job の完了から Open VSX 約 5 分、Marketplace 約 6 分）。
+  実測で Open VSX 約 1〜6 分 / Marketplace 約 5〜9 分の遅延がある（v3.2.14 は約 7 分。v3.2.20 は workflow の完了から Open VSX 4〜6 分、Marketplace 6〜8.5 分。v3.2.22 は Open VSX 約 2 分、Marketplace 約 6 分。v3.2.23 は Open VSX 約 2 分、Marketplace 約 7 分。v3.2.24 は publish の job の完了から Open VSX 約 5 分、Marketplace 約 6 分。v3.2.28 は Open VSX 約 1 分、Marketplace 約 6 分）。
   レジストリ API でバージョンが切り替わるまで「公開済み」と報告しない。
   Marketplace の判定は `https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery`（POST、
   `filterType: 7` に `<publisher>.<name>`）の `versions[0].version` で行う。版別アセット
@@ -544,8 +546,9 @@
 
 - **applied-proxy の provider が返す URL と、拡張が `http.proxy` に書いた値は一致しないことがある。** provider は
   hydrate 済みの `autoProxyUrl` を返す。同じアドレスの資格情報が SecretStorage にあれば資格情報付きになり、綴りは
-  WHATWG で正規化される（ホストは小文字、既定ポートなし）。検出経路（`SystemProxyUpdateService.saveAndApplyAutoProxyState`、
-  監視の経路）は検出した URL をそのまま書くので、Windows / macOS の proxy なら資格情報が無く、綴りも検出したまま。
+  WHATWG で正規化される（ホストは小文字、既定ポートなし）。検出経路が渡すのは検出した URL で、Windows / macOS の proxy なら
+  資格情報が無い。`runProxyApplyAttempt` は、資格情報が要ると記録されたアドレスだけに保存済みの資格情報を足して書く（#180）。
+  足した URL は復元と同じ綴りになり、足さない URL は検出したままの綴りで書かれる。
   エコー判定を資格情報まで一致させると自分の書き込みを検出し直し、OS の proxy の変更を拾えなくなる（#29 の再発、
   out/ の probe で再現、#108）。資格情報の無い候補は、同じアドレスならエコーとして扱う。資格情報付きの候補は
   `sameProxyUrlWithCredentials`（秘密のキーと同じ `splitProxyUrl` で分解）で比べ、文字列の完全一致では比べない
@@ -561,6 +564,12 @@
   判定は `runProxyApplyAttempt` の中（計画を解決した後、同意と書き込みの前）にある。起動と同期の呼び出し元だけに
   置いていたときは、監視の到達性の経路が片方の資格情報なしで書いた（PR #112 への Codex の指摘。判定を外すと
   監視の経路のテストが red、#108）。
+- **検出した URL と `getState()` の URL を文字列で比べない。** 検出側には資格情報が無く、`getState()` は保存済みの資格情報を
+  付けて返すので、同じ proxy が「変わった」と判定される。比べる前に `withStoredDetectionCredentials`（state 同士）か
+  `stateHoldsRouting`（state と検出結果）を通す。保存する値は検出したままにする。書き込みの関門、適用後の
+  `clearPendingThenPublish`、変化の判定の 3 か所が同じ理由で壊れていた（部品を 1 つずつ外す 9 個のミューテーションが
+  全部 red、#180）。資格情報を落として比べる・保存するときのキーは `toPublicProxyHref`。`removeProxyCredentials` は
+  資格情報の無い URL をそのまま返すので、末尾の `/` の有無だけで別の値になる（#181）。
 - **6 つの URL フィールドから導く集約フラグ（`requiresAuth`）で、計画の一部についての判定をしない。** 手動の
   fallback の資格情報だけで、資格情報の無い system proxy の apply まで拒む（3.2.16 も起動と同期で拒んでいた）。
   一覧がある state ではアドレスごとの規則だけを使い、集約規則は一覧の導入前に保存された state にだけ残す

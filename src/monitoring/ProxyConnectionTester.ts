@@ -17,7 +17,13 @@ import {
     getDefaultManualTimeout,
     sanitizeProxyUrl
 } from '../utils/ProxyUtils';
-import { testProxyConnectionAuto } from '../utils/AutoProxyConnectionTest';
+import { AutoConnectionTestOptions, testProxyConnectionAuto } from '../utils/AutoProxyConnectionTest';
+import type { ProxyActivity } from '../core/types';
+
+interface MonitoringContext {
+    signal: AbortSignal;
+    onActivity: (activity: ProxyActivity | undefined) => void;
+}
 
 /**
  * ProxyConnectionTester manages proxy connection testing
@@ -33,12 +39,19 @@ import { testProxyConnectionAuto } from '../utils/AutoProxyConnectionTest';
 export class ProxyConnectionTester {
     private userNotifier: UserNotifier;
     private lastTestResult: Map<string, TestResult>;
-    private testInProgress: boolean;
+    private testsInProgress = 0;
+    private monitoring?: MonitoringContext;
+    private retryOwner?: symbol;
 
     constructor(userNotifier: UserNotifier) {
         this.userNotifier = userNotifier;
         this.lastTestResult = new Map();
-        this.testInProgress = false;
+    }
+
+    /** The monitor, scheduler and fallback resolver share this window's tester. */
+    setMonitoringContext(context: MonitoringContext | undefined): void {
+        this.monitoring = context;
+        this.retryOwner = undefined;
     }
 
     /**
@@ -50,11 +63,25 @@ export class ProxyConnectionTester {
      * @param proxyUrl - The proxy URL to test
      * @returns Test result
      */
-    async testProxyAuto(proxyUrl: string): Promise<TestResult> {
-        this.testInProgress = true;
+    async testProxyAuto(proxyUrl: string, options: AutoConnectionTestOptions = {}): Promise<TestResult> {
+        this.testsInProgress++;
+        const monitoring = this.monitoring;
+        const owner = Symbol();
+        const signal = options.signal ?? monitoring?.signal;
 
         try {
-            const result = await testProxyConnectionAuto(proxyUrl);
+            const result = await testProxyConnectionAuto(proxyUrl, {
+                ...options,
+                signal,
+                onRetry: (attempt, total, delayMs) => {
+                    options.onRetry?.(attempt, total, delayMs);
+                    if (monitoring && monitoring === this.monitoring && !signal?.aborted) {
+                        this.retryOwner = owner;
+                        monitoring.onActivity({ kind: 'retrying', attempt, total, retryAt: Date.now() + delayMs });
+                    }
+                }
+            });
+            signal?.throwIfAborted();
 
             // Cache the result
             this.lastTestResult.set(proxyUrl, result);
@@ -64,7 +91,11 @@ export class ProxyConnectionTester {
 
             return result;
         } finally {
-            this.testInProgress = false;
+            this.testsInProgress--;
+            if (monitoring && this.retryOwner === owner) {
+                this.retryOwner = undefined;
+                monitoring.onActivity(undefined);
+            }
         }
     }
 
@@ -76,7 +107,7 @@ export class ProxyConnectionTester {
      * @returns Test result
      */
     async testProxyManual(proxyUrl: string): Promise<TestResult> {
-        this.testInProgress = true;
+        this.testsInProgress++;
 
         try {
             const result = await testProxyConnectionParallel(
@@ -93,7 +124,7 @@ export class ProxyConnectionTester {
 
             return result;
         } finally {
-            this.testInProgress = false;
+            this.testsInProgress--;
         }
     }
 
@@ -113,7 +144,7 @@ export class ProxyConnectionTester {
      * @returns true if a test is running
      */
     isTestInProgress(): boolean {
-        return this.testInProgress;
+        return this.testsInProgress > 0;
     }
 
     /**

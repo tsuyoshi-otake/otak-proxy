@@ -1,6 +1,6 @@
-import { isUnsupportedAutoConfig } from '../config/SystemProxyDetector';
 import { Logger } from '../utils/Logger';
 import { LogicalGeneration } from '../core/LogicalGeneration';
+import type { FallbackRetestOutcome } from '../core/types';
 import { isProxyEndpointReachable, isProxyEndpointUnreachable, TestResult } from '../utils/ProxyUtils';
 import { ReportedProxyChange } from '../utils/ProxyTestTypes';
 import { ProxyConnectionTester } from './ProxyConnectionTester';
@@ -19,6 +19,7 @@ export interface ReachabilityChange {
 export interface ProxyMonitorConnectionEvents {
     onTestComplete(result: TestResult): void;
     onReachabilityChanged(data: ReachabilityChange): void;
+    onScheduleChanged(): void;
 }
 
 export interface ProxyMonitorConnectionState {
@@ -26,14 +27,11 @@ export interface ProxyMonitorConnectionState {
     scheduler?: ProxyTestScheduler;
     lastProxyReachable: boolean;
     lastConnectionTestAt: number | null;
+    waitingForFallback: boolean;
     events: ProxyMonitorConnectionEvents;
     captureGeneration?: () => Promise<LogicalGeneration | undefined>;
-    /**
-     * What a check that detects no system proxy tests instead of a proxy: the
-     * manual fallback that Auto: OFF is waiting for (#152). Resolves true when
-     * it ran a connection test; only then does the test interval restart.
-     */
-    noSystemProxyTest?: () => Promise<boolean>;
+    /** No usable system URL. Only the state owner knows whether to keep waiting. */
+    noSystemProxyTest?: () => Promise<FallbackRetestOutcome>;
 }
 
 export function createProxyMonitorConnectionState(
@@ -46,6 +44,7 @@ export function createProxyMonitorConnectionState(
         scheduler: tester ? new ProxyTestScheduler(tester, initialConfig.connectionTestInterval) : undefined,
         lastProxyReachable: false,
         lastConnectionTestAt: null,
+        waitingForFallback: false,
         events,
         captureGeneration: undefined,
         noSystemProxyTest: undefined
@@ -118,7 +117,8 @@ export async function handleConnectionDetectionResult(
     config: ProxyMonitorConfig,
     lastProxyUrl: string | null,
     monitorActive: boolean,
-    proxyChange?: ReportedProxyChange
+    proxyChange?: ReportedProxyChange,
+    signal?: AbortSignal
 ): Promise<void> {
     const useScheduler = shouldUseConnectionScheduler(state, config);
     const proxyChanged = result.success && result.proxyUrl !== lastProxyUrl;
@@ -128,13 +128,14 @@ export async function handleConnectionDetectionResult(
     }
 
     if (canTestDetectedProxy(state, result, config)) {
+        state.waitingForFallback = false;
         alignSchedulerForDetectedProxy(state, result.proxyUrl!, useScheduler, monitorActive);
-        await runConnectionTestIfNeeded(state, result, trigger, proxyChanged, useScheduler, config, proxyChange);
+        await runConnectionTestIfNeeded(state, result, trigger, proxyChanged, useScheduler, config, proxyChange, signal);
         return;
     }
 
     resetConnectionStateWhenNoProxy(state, result);
-    await runNoSystemProxyTestIfDue(state, result, trigger, proxyChanged || proxyChange !== undefined, config);
+    await runNoSystemProxyTestIfDue(state, result, trigger, proxyChanged || proxyChange !== undefined, config, signal);
 }
 
 export function isConnectionProxyReachable(state: ProxyMonitorConnectionState): boolean {
@@ -257,8 +258,9 @@ function recordScheduledTestResult(
     proxyUrl: string,
     testResult: TestResult
 ): void {
-    state.events.onTestComplete(testResult);
     state.lastConnectionTestAt = testStartedAt(testResult);
+    state.events.onTestComplete(testResult);
+    state.events.onScheduleChanged();
 
     const effectiveProxyUrl = testResult.proxyUrl ?? proxyUrl;
     updateReachabilityState(state, effectiveProxyUrl, isProxyEndpointReachable(testResult));
@@ -301,7 +303,8 @@ async function runConnectionTestIfNeeded(
     proxyChanged: boolean,
     useScheduler: boolean,
     config: ProxyMonitorConfig,
-    proxyChange: ReportedProxyChange | undefined
+    proxyChange: ReportedProxyChange | undefined,
+    signal?: AbortSignal
 ): Promise<void> {
     if (!shouldRunConnectionTest(state, trigger, proxyChanged, useScheduler, config)) {
         return;
@@ -312,7 +315,9 @@ async function runConnectionTestIfNeeded(
     }
 
     const testResult = await stampTestGeneration(state, await state.tester!.testProxyAuto(result.proxyUrl!));
-    recordConnectionTestResult(state, result, proxyChange ? { ...testResult, proxyChange } : testResult);
+    if (!signal?.aborted) {
+        recordConnectionTestResult(state, result, proxyChange ? { ...testResult, proxyChange } : testResult);
+    }
 }
 
 function shouldRunConnectionTest(
@@ -399,7 +404,7 @@ function resetConnectionStateWhenNoProxy(
 
 /**
  * Runs {@link ProxyMonitorConnectionState.noSystemProxyTest} for a check that
- * detected no system proxy — neither a URL nor a PAC/WPAD (#152). It keeps the
+ * detected no usable system URL, including unsupported PAC/WPAD. It keeps the
  * cadence of the proxy connection test: a polling check runs it once the test
  * interval has passed since the last test started, any other check (focus,
  * configuration) at once, and never while a connection test is running. A
@@ -411,7 +416,8 @@ async function runNoSystemProxyTestIfDue(
     result: ProxyDetectionResult,
     trigger: ProxyCheckTrigger,
     reportsChange: boolean,
-    config: ProxyMonitorConfig
+    config: ProxyMonitorConfig,
+    signal?: AbortSignal
 ): Promise<void> {
     const test = state.noSystemProxyTest;
     if (
@@ -419,7 +425,6 @@ async function runNoSystemProxyTestIfDue(
         !config.enableConnectionTest ||
         !result.success ||
         result.proxyUrl ||
-        isUnsupportedAutoConfig(result) ||
         reportsChange ||
         (trigger === 'polling' && !isConnectionTestDue(state, config)) ||
         isConnectionTesterBusy(state)
@@ -428,16 +433,23 @@ async function runNoSystemProxyTestIfDue(
     }
 
     const startedAt = Date.now();
-    let tested = true;
+    let outcome: FallbackRetestOutcome = 'waiting';
     try {
-        tested = await test();
+        outcome = await test();
     } catch (error) {
+        if (signal?.aborted) {
+            return;
+        }
         // Counted like a test that ran: a failure that repeats waits for the
         // test interval instead of running again at every poll.
         const message = error instanceof Error ? error.message : String(error);
         Logger.warn(`Connection test without a system proxy failed: ${message}`);
     }
-    if (tested) {
+    if (signal?.aborted) {
+        return;
+    }
+    state.waitingForFallback = outcome === 'waiting';
+    if (outcome !== 'skipped') {
         state.lastConnectionTestAt = startedAt;
     }
 }

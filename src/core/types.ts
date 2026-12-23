@@ -33,6 +33,19 @@ export enum ProxyMode {
  */
 export type ProxyTestResult = TestResult;
 
+/** Window-local progress. Never persist or sync an in-flight operation. */
+export type ProxyActivity = (
+    | { kind: 'checking' | 'applying' | 'clearing' }
+    | { kind: 'retrying'; attempt: number; total: number; retryAt: number }
+) & { cancellable?: boolean };
+
+/** Only the toggle that just tested this exact fallback may seed monitoring. */
+export interface FallbackCheck {
+    url: string;
+    startedAt: number;
+    completedAt: number;
+}
+
 /**
  * Source that produced the currently applied Auto proxy URL.
  * Persisted so detection can tell its own VS Code `http.proxy` write apart
@@ -44,8 +57,13 @@ export type AppliedProxySource = 'environment' | 'vscode' | 'windows' | 'macos' 
 /**
  * What a system proxy check learned. `detectionFailed`: the OS query failed,
  * so nothing was learned and nothing was saved — it is not "no proxy" (#108).
+ * 'superseded': a competing write prevented adoption of this detection.
  */
-export type SystemProxyCheckOutcome = 'completed' | 'detectionFailed';
+export type SystemProxyCheckOutcome = 'completed' | 'detectionFailed' | 'superseded';
+
+/** Only a waiting fallback has a next scheduled probe. A settled probe may
+ * have recovered or been superseded by another state writer. */
+export type FallbackRetestOutcome = 'skipped' | 'waiting' | 'settled';
 
 /**
  * Proxy state interface representing the current proxy configuration

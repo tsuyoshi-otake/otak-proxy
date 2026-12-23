@@ -1,5 +1,42 @@
 # Change Log
 
+## [3.2.28] - 2026-12-23
+
+### Added
+- When the proxy changes while Codex is running, otak-proxy now tells you that Codex still uses the old settings, which can leave it showing "Reconnecting". A button reloads the window for the Codex extension, or restarts the shared Codex background server in a new terminal. Nothing is restarted until you click. Set `otakProxy.notificationLevel` to `"off"` to turn the notices off (#181).
+- When the Claude Code extension does not use the proxy that otak-proxy applied, a notice now tells you. Its button copies the values to paste and opens Claude Code's `settings.json`; otak-proxy never writes that file. A proxy that you chose for Claude Code yourself is left alone (#183).
+
+### Changed
+- The proxy is now simply On or Off. What was called Auto is shown as On and works the same way: it follows the system proxy and uses your fallback URL when there is none. The status bar shows `Proxy: On (URL)`, or only `Proxy: On` when `otakProxy.showProxyUrl` is `false`; the tooltip tells you whether the address is the system proxy or your fallback. Saved settings do not change (#182).
+
+### Fixed
+- otak-proxy now applies a system proxy that needs the user name and password you saved for the same address. The system reports its proxy without them, so otak-proxy used to refuse the update and say that the credentials were unavailable on this machine, even though they were stored. Turning the proxy on also left that error on the status bar after a successful update (#180).
+
+### Documentation
+- Troubleshooting now explains what to do when Codex keeps showing "Reconnecting" after the proxy changes: a Codex process that is already running keeps its old proxy settings.
+
+## [3.2.27] - 2026-12-16
+
+### Documentation
+- Install otak-proxy from the VS Code Marketplace, Open VSX, or Quick Open. The updated Quick Start shows how to choose Auto, check the status bar, and use the proxy in a new terminal (#178).
+- Find guidance on manual fallback URLs, PAC and WPAD, and credential storage alongside the setup steps. This release leaves proxy behavior and dependencies unchanged.
+
+## [3.2.26] - 2026-12-16
+
+### Fixed
+- Switching Off stays Off even if another window switches Off at the same time. You can cancel the system proxy check while monitoring starts. If a settings write is already in progress, otak-proxy finishes it and clears the values it owns (#176).
+- Switching back to Auto checks the current network before applying a proxy. If detection fails, the previous network's proxy is no longer applied. A cancelled check cannot supply the URL for a later toggle (#176).
+- When PAC or WPAD is detected, Auto now retests a waiting manual fallback on schedule and when the window regains focus. The notification names the unsupported auto-configuration, and the next check disappears from the tooltip once the fallback recovers (#176).
+
+## [3.2.25] - 2026-12-14
+
+### Fixed
+- Click the status bar again while Auto is checking the proxy to switch Off. Pending connection tests and retry delays are cancelled, so a slow or disconnected Wi-Fi network no longer holds up the switch. A late test result cannot turn Auto back on (#174).
+
+### Changed
+- The status bar shows when a check or retry is in progress. `Auto: Waiting` means monitoring is still active. The tooltip explains the next check and which settings changed or were kept (#174).
+- Independent updates to VS Code, Git, npm, pip and terminal settings now run in parallel. Switching Off still checks which settings belong to the extension before removing them (#174).
+
 ## [3.2.24] - 2026-12-13
 
 ### Fixed

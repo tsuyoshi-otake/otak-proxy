@@ -42,7 +42,9 @@ import { fileURLToPath } from 'node:url';
 export const REQUIRED_SUITES = [
     'SystemProxyUpdateService Tests',
     'Auto: OFF and the manual fallback end to end (#152, #158)',
-    'ExtensionInitializer Connection Testing Integration'
+    'ExtensionInitializer Connection Testing Integration',
+    'Codex proxy restart notification (#181)',
+    'Claude Code proxy notification (#183)'
 ];
 
 // Built from the code point so this file never contains a literal control character.

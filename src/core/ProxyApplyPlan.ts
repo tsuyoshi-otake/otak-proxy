@@ -1,5 +1,11 @@
 import { isPerSchemeProxy } from '../config/DetectedProxyValue';
-import { hasProxyCredentials, removeProxyCredentials } from '../utils/ProxyStateSanitizer';
+import {
+    getProxyPublicUrl,
+    hasProxyCredentials,
+    planUrlsMissingRequiredCredentials,
+    removeProxyCredentials,
+    withStoredCredentials
+} from '../utils/ProxyStateSanitizer';
 import { ProxyApplyOptions } from './ProxyApplierTypes';
 import { ProxyState } from './types';
 
@@ -65,6 +71,35 @@ export function proxyApplyPlanUrls(proxyUrl: string, options?: ProxyApplyOptions
         urls.push(options!.httpUrl!, options!.httpsUrl!);
     }
     return [...new Set(urls.filter(url => Boolean(url)))];
+}
+
+/**
+ * The plan with the credentials the same state read holds for the addresses
+ * that require them (#180). A caller applies the URL it detected or tested,
+ * which has none. Only addresses the credential gate would refuse are
+ * completed; an address the state has no credentials for stays as it is, and
+ * the gate refuses it.
+ */
+export function withRequiredPlanCredentials(
+    proxyUrl: string,
+    options: ProxyApplyOptions,
+    state: ProxyState
+): { url: string; plan: ProxyApplyOptions } {
+    const missing = planUrlsMissingRequiredCredentials(state, proxyApplyPlanUrls(proxyUrl, options));
+    if (missing.length === 0) {
+        return { url: proxyUrl, plan: options };
+    }
+
+    const complete = (url: string): string =>
+        missing.includes(getProxyPublicUrl(url) ?? url) ? withStoredCredentials(url, state) : url;
+    return {
+        url: complete(proxyUrl),
+        plan: {
+            ...options,
+            ...(options.httpUrl ? { httpUrl: complete(options.httpUrl) } : {}),
+            ...(options.httpsUrl ? { httpsUrl: complete(options.httpsUrl) } : {})
+        }
+    };
 }
 
 /** The credential-bearing subset of {@link proxyApplyPlanUrls}. */

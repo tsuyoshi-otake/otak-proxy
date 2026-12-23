@@ -9,7 +9,7 @@
  */
 
 import * as vscode from 'vscode';
-import { ProxyMode, ProxyState, StateCommitResult, SystemProxyCheckOutcome } from '../core/types';
+import { FallbackCheck, ProxyActivity, ProxyMode, ProxyState, StateCommitResult, SystemProxyCheckOutcome } from '../core/types';
 
 /**
  * Command execution context providing all dependencies needed by commands
@@ -38,10 +38,11 @@ export interface CommandContext {
     getNextMode: (currentMode: ProxyMode) => ProxyMode;
 
     // Proxy operations
-    applyProxySettings: (url: string, enabled: boolean) => Promise<boolean>;
+    applyProxySettings: (url: string, enabled: boolean, suppressSuccess?: boolean) => Promise<boolean>;
+    setToggleActivity?: (activity: ProxyActivity | undefined) => void;
     updateStatusBar: (state: ProxyState) => void;
-    checkAndUpdateSystemProxy: () => Promise<SystemProxyCheckOutcome>;
-    startSystemProxyMonitoring: () => Promise<void>;
+    checkAndUpdateSystemProxy: (signal?: AbortSignal) => Promise<SystemProxyCheckOutcome>;
+    startSystemProxyMonitoring: (fallback?: FallbackCheck, signal?: AbortSignal) => Promise<void>;
     stopSystemProxyMonitoring: () => Promise<void>;
 
     // Notification utilities
@@ -58,7 +59,8 @@ export interface CommandContext {
         showProgressNotification: <T>(
             title: string,
             task: (progress: vscode.Progress<{ message?: string; increment?: number }>) => Promise<T>,
-            cancellable?: boolean
+            cancellable?: boolean,
+            onCancel?: () => void
         ) => Promise<T>;
     };
 

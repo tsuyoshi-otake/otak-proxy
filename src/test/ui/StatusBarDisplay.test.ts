@@ -1,5 +1,5 @@
 import * as assert from 'assert';
-import { ProxyMode } from '../../core/types';
+import { ProxyMode, ProxyState } from '../../core/types';
 import { I18nManager } from '../../i18n/I18nManager';
 import { getStatusBarDisplay } from '../../ui/StatusBarDisplay';
 import { InputSanitizer } from '../../validation/InputSanitizer';
@@ -18,6 +18,65 @@ suite('StatusBarDisplay convergence states', () => {
 
         assert.ok(display.text.startsWith('$(sync)'));
         assert.ok(!display.text.includes('~spin'));
+    });
+
+    test('a check mark belongs to a verified active proxy only (#174)', () => {
+        const url = 'http://proxy.example:8080';
+        const verified: ProxyState = {
+            mode: ProxyMode.Auto,
+            autoProxyUrl: url,
+            proxyReachable: true,
+            lastTestResult: { success: true, testUrls: [], errors: [], proxyUrl: `${url}/` }
+        };
+        const display = (patch: Partial<ProxyState>) =>
+            getStatusBarDisplay({ ...verified, ...patch }, false, i18n, sanitizer).text;
+        assert.strictEqual(display({}), '$(check) Proxy: On');
+        assert.ok(display({ usingFallbackProxy: true, fallbackProxyUrl: url }).startsWith('$(check)'));
+        assert.ok(display({ autoProxyUrl: 'http://new.example:8888' }).startsWith('$(sync)'));
+        assert.ok(display({ convergencePending: true }).startsWith('$(sync)'));
+        assert.ok(display({ proxyReachable: undefined }).startsWith('$(sync)'));
+        assert.ok(display({
+            lastTestResult: { success: false, failureKind: 'authRequired', testUrls: [], errors: [], proxyUrl: url }
+        }).startsWith('$(sync)'));
+        assert.ok(display({ targetOutcomes: { npm: 'failed' } }).startsWith('$(warning)'));
+        assert.strictEqual(display({ autoModeOff: true }), '$(clock) Proxy: On (waiting)');
+    });
+
+    test('every state reads On or Off, never Auto, Manual or a fallback (#182)', () => {
+        const url = 'http://proxy.example:8080';
+        const on: Array<Partial<ProxyState>> = [
+            { autoProxyUrl: url },
+            {},
+            { usingFallbackProxy: true, fallbackProxyUrl: url },
+            { usingFallbackProxy: true, fallbackProxyUrl: url, lastDetectionKind: 'pac', lastDetectionCapability: 'unsupported' },
+            { lastDetectionKind: 'pac', lastDetectionCapability: 'unsupported' },
+            { autoModeOff: true },
+            { applyBlocked: 'credentialConsent' },
+            { mode: ProxyMode.Manual, manualProxyUrl: url },
+            { mode: ProxyMode.Manual }
+        ];
+        for (const patch of on) {
+            for (const showUrl of [true, false]) {
+                const { text, statusText } = getStatusBarDisplay({ mode: ProxyMode.Auto, ...patch }, showUrl, i18n, sanitizer);
+                assert.match(text, /^\$\([a-z]+\) Proxy: On( \(.+\))?$/, JSON.stringify(patch));
+                assert.doesNotMatch(`${text} ${statusText}`, /\bAuto\b|\bManual\b|Mode/, JSON.stringify(patch));
+                assert.strictEqual(text.includes(url), showUrl && text.includes('http'), JSON.stringify(patch));
+            }
+        }
+        assert.strictEqual(getStatusBarDisplay({ mode: ProxyMode.Off }, true, i18n, sanitizer).text, '$(circle-slash) Proxy: Off');
+    });
+
+    test('a fallback shows the same text as a system proxy; the tooltip tells them apart (#182)', () => {
+        const url = 'http://proxy.example:8080';
+        const show = (patch: Partial<ProxyState>, showUrl = true) =>
+            getStatusBarDisplay({ mode: ProxyMode.Auto, autoProxyUrl: url, ...patch }, showUrl, i18n, sanitizer);
+        const system = show({});
+        const fallback = show({ usingFallbackProxy: true, fallbackProxyUrl: url });
+        assert.strictEqual(system.text, `$(sync) Proxy: On (${url}/)`);
+        assert.strictEqual(fallback.text, `$(plug) Proxy: On (${url}/)`);
+        assert.notStrictEqual(system.statusText, fallback.statusText);
+        assert.strictEqual(show({}, false).text, '$(sync) Proxy: On');
+        assert.strictEqual(show({ usingFallbackProxy: true, fallbackProxyUrl: url }, false).text, '$(plug) Proxy: On');
     });
 
     test('does not expose a username-only token in text or tooltip', () => {

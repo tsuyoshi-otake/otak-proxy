@@ -19,10 +19,11 @@ import { CommandContext, CommandResult } from './types';
 import { OutputChannelManager } from '../errors/OutputChannelManager';
 import { ProxyState } from '../core/types';
 import { TestResult } from '../utils/ProxyUtils';
+import { getOnOffLabel } from '../ui/StatusBarDisplay';
 
 async function handleNoActiveProxy(state: ProxyState, i18n: I18nManager): Promise<void> {
     const action = await vscode.window.showErrorMessage(
-        i18n.t('message.noProxyConfigured', { mode: state.mode.toUpperCase() }),
+        i18n.t('message.noProxyConfigured', { mode: getOnOffLabel(state.mode, i18n) }),
         i18n.t('action.configureManual'),
         i18n.t('action.importSystem'),
         i18n.t('action.cancel')
@@ -118,14 +119,13 @@ export async function executeTestProxy(ctx: CommandContext): Promise<CommandResu
 
         // Requirement 4.1, 4.2, 4.3: Show progress notification with URL count
         const testResult = await ctx.userNotifier.showProgressNotification(
-            i18n.t('message.testingProxy', { mode: state.mode, url: sanitizedUrl }),
+            i18n.t('message.testingProxy', { url: sanitizedUrl }),
             async () => await testProxyConnection(activeUrl),
             false
         );
 
         if (testResult.success) {
             ctx.userNotifier.showSuccess('message.proxyWorks', {
-                mode: state.mode.toUpperCase(),
                 url: sanitizedUrl
             });
         } else {

@@ -11,7 +11,7 @@ import * as vscode from 'vscode';
 import { AppliedPlanTracker } from './core/AppliedPlanTracker';
 import { proxyApplyPlanUrls, resolveProxyApplyOptions } from './core/ProxyApplyPlan';
 import { runProxyApplyAttempt } from './remediation/ProxyApplyAttempt';
-import { ProxyMode, ProxyState, stateRevision } from './core/types';
+import { ProxyActivity, ProxyMode, ProxyState, stateRevision } from './core/types';
 import { ProxyStateManager } from './core/ProxyStateManager';
 import { ProxyApplier } from './core/ProxyApplier';
 import { ExecutionContextDetector } from './diagnostics/ExecutionContextDetector';
@@ -31,6 +31,9 @@ import { Logger } from './utils/Logger';
 import { ProxyMonitor } from './monitoring/ProxyMonitor';
 import { startWindowsProxyEnvironmentNotification } from './monitoring/WindowsProxyEnvironmentNotification';
 import { WindowsProxyEnvironmentMonitor } from './monitoring/WindowsProxyEnvironment';
+import { startClaudeCodeProxyNotification } from './monitoring/ClaudeCodeProxyNotification';
+import { startCodexProxyRestartNotification } from './monitoring/CodexProxyRestartNotification';
+import { ToolProxyNotice } from './monitoring/ToolProxyNotice';
 import { ProxyChangeLogger } from './monitoring/ProxyChangeLogger';
 import { I18nManager } from './i18n/I18nManager';
 import { StatusBarManager } from './ui/StatusBarManager';
@@ -66,6 +69,7 @@ let proxyRemediationService: ProxyRemediationService;
 let appliedPlanTracker: AppliedPlanTracker;
 let userNotifier: UserNotifier;
 let environmentNotificationMonitor: WindowsProxyEnvironmentMonitor | undefined;
+let toolProxyNotices: ToolProxyNotice[] = [];
 
 // The first-run setup prompt is user-driven and may remain open indefinitely.
 // It must not block activation or command availability.
@@ -144,7 +148,9 @@ function createCoreServices(context: vscode.ExtensionContext): CoreServices {
         ? new TerminalEnvConfigManager(envCollection, {
             includeLowercase: process.platform !== 'win32',
             maskOnUnset: v3Settings.terminalOffMaskingEnabled,
-            description: 'Managed by otak-proxy for newly created terminals.'
+            description: 'Managed by otak-proxy for newly created terminals.',
+            onProxyWritten: (httpUrl, httpsUrl) =>
+                toolProxyNotices.forEach(notice => notice.terminalProxyWritten(httpUrl, httpsUrl))
         })
         : undefined;
     return {
@@ -197,7 +203,9 @@ function initializeCoreManagers(context: vscode.ExtensionContext, services: Core
         extensionContext: context,
         proxyStateManager,
         proxyApplier,
-        applyProxySettings: (url, enabled, options) => applyProxySafely(url, enabled, 'autoDetection', options),
+        // Detection and setup own the final, context-specific notification.
+        applyProxySettings: (url, enabled, options) =>
+            applyProxySafely(url, enabled, 'autoDetection', { ...options, suppressSuccess: true }),
         systemProxyDetector: services.systemProxyDetector,
         userNotifier: services.userNotifier,
         sanitizer: services.sanitizer,
@@ -228,10 +236,31 @@ async function applyProxySafely(
     return result.success;
 }
 
-function initializeStatusBar(context: vscode.ExtensionContext, services: CoreServices): void {
+function initializeStatusBar(context: vscode.ExtensionContext, services: CoreServices): (activity?: ProxyActivity) => void {
     statusBarManager = new StatusBarManager(context);
     statusBarManager.setMonitorProviders(proxyMonitor, services.proxyChangeLogger);
     initializer.setStatusBarUpdater((s) => statusBarManager.update(s));
+    const bar = statusBarManager;
+    const monitor = proxyMonitor;
+    let foreground: ProxyActivity | undefined;
+    let background: ProxyActivity | undefined;
+    const connectionActivity = (activity?: ProxyActivity) => {
+        background = activity;
+        if (!foreground) {
+            bar.setActivity(activity);
+        }
+    };
+    const refresh = () => bar.refresh();
+    monitor.on('connectionActivity', connectionActivity);
+    monitor.on('connectionScheduleChanged', refresh);
+    context.subscriptions.push({ dispose: () => {
+        monitor.off('connectionActivity', connectionActivity);
+        monitor.off('connectionScheduleChanged', refresh);
+    } });
+    return activity => {
+        foreground = activity;
+        bar.setActivity(foreground ?? background);
+    };
 }
 
 async function applyRemoteSyncState(
@@ -325,7 +354,11 @@ export function warnOnInvalidConfiguredProxyUrl(
     }
 }
 
-function registerExtensionCommands(context: vscode.ExtensionContext, services: CoreServices): void {
+function registerExtensionCommands(
+    context: vscode.ExtensionContext,
+    services: CoreServices,
+    setToggleActivity: (activity?: ProxyActivity) => void
+): void {
     createCommandRegistry({
         context,
         getProxyState: () => proxyStateManager.getState(),
@@ -338,10 +371,12 @@ function registerExtensionCommands(context: vscode.ExtensionContext, services: C
         publishProxyState: (_ctx, s) => publishProxyState(s),
         getActiveProxyUrl: (s) => proxyStateManager.getActiveProxyUrl(s),
         getNextMode: (mode) => proxyStateManager.getNextMode(mode),
-        applyProxySettings: (url, enabled) => applyProxySafely(url, enabled, 'manual', { showProgress: true }),
+        applyProxySettings: (url, enabled, _ctx, suppressSuccess) =>
+            applyProxySafely(url, enabled, 'manual', { showProgress: true, suppressSuccess }),
+        setToggleActivity,
         updateStatusBar: (s) => statusBarManager.update(s),
-        checkAndUpdateSystemProxy: async () => initializer.checkAndUpdateSystemProxy(),
-        startSystemProxyMonitoring: () => initializer.startSystemProxyMonitoring(),
+        checkAndUpdateSystemProxy: (_ctx, signal) => initializer.checkAndUpdateSystemProxy(signal),
+        startSystemProxyMonitoring: (_ctx, fallback, signal) => initializer.startSystemProxyMonitoring(fallback, signal),
         stopSystemProxyMonitoring: () => initializer.stopSystemProxyMonitoring(),
         userNotifier: {
             showSuccess: (key, params) => services.userNotifier.showSuccess(key, params),
@@ -349,8 +384,8 @@ function registerExtensionCommands(context: vscode.ExtensionContext, services: C
             showError: (key, suggestions) => services.userNotifier.showError(key, suggestions),
             showErrorWithDetails: (message, details, suggestions, params) =>
                 services.userNotifier.showErrorWithDetails(message, details, suggestions, params),
-            showProgressNotification: (title, task, cancellable) =>
-                services.userNotifier.showProgressNotification(title, task, cancellable)
+            showProgressNotification: (title, task, cancellable, onCancel) =>
+                services.userNotifier.showProgressNotification(title, task, cancellable, onCancel)
         },
         sanitizer: services.sanitizer,
         proxyMonitor,
@@ -510,6 +545,30 @@ function startInitialSetupInBackground(context: vscode.ExtensionContext, generat
     })().catch(error => Logger.warn('Initial setup background task failed:', error));
 }
 
+/** Must run before anything writes the terminal variables, with the state of the previous session. */
+function startToolProxyNotices(
+    context: vscode.ExtensionContext,
+    state: ProxyState,
+    terminalEnvManager?: TerminalEnvConfigManager
+): void {
+    disposeToolProxyNotices();
+    const storageDirectory = context.globalStorageUri?.fsPath;
+    if (storageDirectory) {
+        toolProxyNotices = [
+            startCodexProxyRestartNotification(storageDirectory, {
+                startingProxy: state.mode === ProxyMode.Off ? terminalEnvManager?.proxyWhenOff() : undefined
+            }),
+            startClaudeCodeProxyNotification(storageDirectory)
+        ];
+        context.subscriptions.push(...toolProxyNotices);
+    }
+}
+
+function disposeToolProxyNotices(): void {
+    toolProxyNotices.forEach(notice => { notice.dispose(); });
+    toolProxyNotices = [];
+}
+
 /**
  * Activate the extension
  * Main entry point for extension initialization
@@ -530,11 +589,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     const services = createCoreServices(context);
     initializeCoreManagers(context, services);
     initializeSync(context);
-    initializeStatusBar(context, services);
+    const setToggleActivity = initializeStatusBar(context, services);
 
     let state = await proxyStateManager.getState();
+    startToolProxyNotices(context, state, services.terminalEnvManager);
     warnOnInvalidConfiguredProxyUrl(services.config, services.sanitizer);
-    registerExtensionCommands(context, services);
+    registerExtensionCommands(context, services, setToggleActivity);
 
     statusBarManager.update(state);
     const generation = ++activationGeneration;
@@ -607,6 +667,7 @@ async function settleStartupApplication(timeoutMs: number): Promise<void> {
 export async function deactivate(): Promise<void> {
     environmentNotificationMonitor?.dispose();
     environmentNotificationMonitor = undefined;
+    disposeToolProxyNotices();
     // Supersede any in-flight startup task so it does not start monitoring/sync
     // after teardown (e.g. if the bounded settle below times out), then let it
     // settle (bounded) before tearing down so we do not stop it mid-apply (#12).

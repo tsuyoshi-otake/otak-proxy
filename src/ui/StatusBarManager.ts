@@ -14,11 +14,11 @@
  */
 
 import * as vscode from 'vscode';
-import { ProxyState } from '../core/types';
+import { ProxyActivity, ProxyState } from '../core/types';
 import { I18nManager } from '../i18n/I18nManager';
 import { InputSanitizer } from '../validation/InputSanitizer';
-import { getStatusBarDisplay } from './StatusBarDisplay';
-import { buildStatusBarTooltip } from './StatusBarTooltip';
+import { getActivityDisplay, getStatusBarDisplay, StatusBarDisplay } from './StatusBarDisplay';
+import { buildStatusBarTooltip, StatusBarTooltipOptions } from './StatusBarTooltip';
 
 /**
  * Interface for monitoring state used in tooltip
@@ -32,6 +32,7 @@ export interface MonitorState {
     consecutiveFailures: number;
     currentProxy: string | null;
     detectionSource: string | null;
+    nextConnectionTestAt?: number;
 }
 
 /**
@@ -68,6 +69,12 @@ export class StatusBarManager {
     private sanitizer: InputSanitizer;
     private monitorProvider: IMonitorProvider | null = null;
     private lastCheckProvider: ILastCheckProvider | null = null;
+    private activity?: ProxyActivity;
+    private latest?: {
+        display: StatusBarDisplay;
+        state: StatusBarTooltipOptions['state'];
+        showUrl: boolean;
+    };
 
     /**
      * Registered commands for validation
@@ -115,21 +122,56 @@ export class StatusBarManager {
         const i18n = I18nManager.getInstance();
         const config = vscode.workspace.getConfiguration('otakProxy');
         const showUrl = config.get<boolean>('showProxyUrl', true);
-        const showTooltip = config.get<boolean>('statusBarTooltip', true);
+        const test = state.lastTestResult;
+        // Keep only display data. In particular, never retain the live state,
+        // its authenticated URLs, or raw errors from individual CONNECTs.
+        const masked = (url?: string) => url && this.sanitizer.maskPassword(url);
+        this.latest = {
+            display: getStatusBarDisplay(state, showUrl, i18n, this.sanitizer),
+            showUrl,
+            state: {
+                mode: state.mode,
+                autoModeOff: state.autoModeOff,
+                usingFallbackProxy: state.usingFallbackProxy,
+                manualProxyUrl: masked(state.manualProxyUrl),
+                autoProxyUrl: masked(state.autoProxyUrl),
+                lastTestTimestamp: state.lastTestTimestamp,
+                lastTestResult: test && {
+                    success: test.success,
+                    failureKind: test.failureKind,
+                    timestamp: test.timestamp
+                },
+                targetOutcomes: { ...state.targetOutcomes }
+            }
+        };
+        this.refresh();
+    }
 
-        // Get monitoring state and last check info
-        const monitorState = this.monitorProvider?.getState() ?? null;
-        const lastCheck = this.lastCheckProvider?.getLastCheck() ?? null;
-        const display = getStatusBarDisplay(state, showUrl, i18n, this.sanitizer);
+    /** Activities belong to this window and never enter synced proxy state. */
+    setActivity(activity: ProxyActivity | undefined): void {
+        this.activity = activity;
+        this.refresh();
+    }
+
+    /** Restore the latest update even when it arrived during a retry. */
+    refresh(): void {
+        if (!this.latest) {
+            return;
+        }
+        const { state, showUrl } = this.latest;
+        const i18n = I18nManager.getInstance();
+        const showTooltip = vscode.workspace.getConfiguration('otakProxy').get<boolean>('statusBarTooltip', true);
+        const display = this.activity ? getActivityDisplay(this.activity, i18n) : this.latest.display;
 
         this.statusBarItem.text = display.text;
 
         this.statusBarItem.tooltip = showTooltip
             ? buildStatusBarTooltip({
                 state,
+                activity: this.activity,
                 statusText: display.statusText,
-                monitorState,
-                lastCheck,
+                monitorState: this.monitorProvider?.getState() ?? null,
+                lastCheck: this.lastCheckProvider?.getLastCheck() ?? null,
                 i18n,
                 sanitizer: this.sanitizer,
                 registeredCommands: this.registeredCommands,
@@ -143,6 +185,8 @@ export class StatusBarManager {
      * Dispose of status bar item
      */
     dispose(): void {
+        this.latest = undefined;
+        this.activity = undefined;
         if (this.statusBarItem) {
             this.statusBarItem.dispose();
         }

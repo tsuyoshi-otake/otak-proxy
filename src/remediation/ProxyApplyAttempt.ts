@@ -2,7 +2,12 @@ import { AppliedPlanTracker } from '../core/AppliedPlanTracker';
 import { commitUnlessStale, createFencedApply, StateWriter } from '../core/GenerationFence';
 import { captureLogicalGeneration, LogicalGeneration } from '../core/LogicalGeneration';
 import { ProxyApplyDetailedResult, ProxyApplyOptions } from '../core/ProxyApplierTypes';
-import { AppliedPlan, proxyApplyPlanUrls, resolveProxyApplyOptions } from '../core/ProxyApplyPlan';
+import {
+    AppliedPlan,
+    proxyApplyPlanUrls,
+    resolveProxyApplyOptions,
+    withRequiredPlanCredentials
+} from '../core/ProxyApplyPlan';
 import { Logger } from '../utils/Logger';
 import {
     planUrlsMissingRequiredCredentials,
@@ -20,7 +25,8 @@ import {
  * One proxy apply attempt reads the state exactly once.
  *
  * That single read captures the logical generation the apply fence guards
- * AND resolves the write plan (per-scheme URLs plus bypass), so consent,
+ * AND resolves the write plan (per-scheme URLs, bypass, and the credentials
+ * stored for the addresses that require them, #180), so consent,
  * `otakProxy.credentialTargetPolicy` and the applier all share the same
  * plan: the URLs consent judged are exactly the URLs written, and retries
  * reuse the plan (#108). The applier never resolves a plan itself.
@@ -57,7 +63,7 @@ export async function runProxyApplyAttempt(
     stateWriter: StateWriter,
     applyDetailed: ProxyApplyDetailedDelegate,
     remediationService: Pick<ProxyRemediationService, 'applyWithSafety' | 'startCredentialConsentPrompt'> | undefined,
-    url: string,
+    requestedUrl: string,
     enabled: boolean,
     trigger: ProxyApplyTrigger,
     options?: ProxyApplyOptions,
@@ -68,9 +74,11 @@ export async function runProxyApplyAttempt(
     try {
         const state = await stateWriter.getState();
         const generation = captureLogicalGeneration(state);
-        const plan = enabled && url
-            ? resolveProxyApplyOptions(url, options, state)
-            : options;
+        const { url, plan } = enabled && requestedUrl
+            ? withRequiredPlanCredentials(
+                requestedUrl, resolveProxyApplyOptions(requestedUrl, options, state), state
+            )
+            : { url: requestedUrl, plan: options };
 
         if (enabled && url) {
             // The per-address rule only. The aggregate `requiresAuth` check must

@@ -3,6 +3,8 @@ import { ProxyIssue, ProxyValueKind, TargetHost } from './v3Types';
 export interface ProxyApplyOptions {
     silent?: boolean;
     showProgress?: boolean;
+    /** The toggle owns its success message after diagnostics and final state reconciliation. */
+    suppressSuccess?: boolean;
     kind?: ProxyValueKind;
     httpUrl?: string;
     httpsUrl?: string;

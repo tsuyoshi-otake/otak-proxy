@@ -3047,3 +3047,147 @@ v3.2.24 のリリース前に、初めて追跡ファイル全部を走査し、
 - 確かめていないことを断定しない。テストのメッセージと CLAUDE.md の文に「拡張が書き込む」と書いたが、拡張が書いたとは確かめていなかったので、「ワークスペースの範囲で変えると入る」に直してからコミットした（ガードのコミットは、直した版で作り直した）。
 - 新しいガードを入れる前に、ほかの未マージの PR が落ちないかを先に見た（Dependabot は 0 件）。
 - 独立検証は、PR の文面と CI を見るので、PR を開いたあとにしか走らせられない。検証の結果をこの記録に足すには 4 件目のコミットが要り、検証した head と最終の head が 1 コミットずれる。ずれは記録に書いた（足したのは記録だけ）。
+
+## 2026-12-22 — v3.2.27 の不具合調査（1 は #180 で修正。2〜8 は未修正・未起票）
+
+ユーザーの依頼は「不具合がないか調査して」。対象は `6b17dfa`（v3.2.27）。1 は次の項目（#180）で直した。2〜8 は未解決。
+
+### ゲートの結果
+
+- 通った: `npm run lint`、`tsc --noEmit`、unit の並列レーン（1700 passing / 5 pending）、host lane（779 passing、失敗 0、exit 0）、`npm audit --omit=dev`（0 件）。
+- 落ちた: `npm run test:unit`（直列）。`--bail` を外すと 1787 passing / 3 failing で、3 件とも `UnadoptedProxyChange.flow.test.ts`（#136）。
+- 流していない: `test:unit:isolation`、単独の `test:smoke`、実機のプロキシ・VPN・拡張ホストでの再現。
+
+### 見つけた不具合（本物のクラスを `out/` から読み、子プロセス・拡張ホスト・時計などの境界だけ偽物にして再現）
+
+| # | 症状 | 原因の場所 |
+| --- | --- | --- |
+| 1 | システムプロキシのアドレスに保存済みの資格情報があると、途中で現れた（VPN 接続など）システムプロキシがどのツールにも適用されず、保存済みなのに「Proxy credentials are required but unavailable on this machine」が出る。Off → Auto のトグルでは、正しい値を書いた後に同じ誤ったエラーが残る | `SystemProxyUpdateService.saveAndApplyAutoProxyState` と `ExtensionProxyEventHandlers`（`handleProxyChanged`、`applyReachabilityChange`）が、検出した資格情報なしの URL をそのまま適用する。`ProxyApplyAttempt` の `authRequiredProxyUrls` の関門が拒む |
+| 2 | PAC/WPAD の環境で fallback を使用中にウィンドウを再読み込みし、その fallback が接続を拒むと、死んだ fallback が全ツールに残り、待機にも再検査にも移らない | `SystemProxyUpdateService.applyUnsupportedAutoConfigState` が `autoProxyUrl` を残し、`autoModeOff` を立てない。`fallbackAwaitingRetest` は `autoModeOff === true` が条件 |
+| 3 | fallback を使用中に Configure（または `settings.json`）で URL を変える・消すと、成功するのに古い URL が全ツールに残る | `ConfigureUrlCommand` と `CommandRegistry.handleProxyUrlChange` の適用条件が `mode === Manual`。Manual は `getState()` で Auto に移行するので、もう成り立たない |
+| 4 | Off の適用が終わる前にウィンドウを再読み込みする（同期は既定で有効）と、共有ファイルの古い Auto で上書きされ、Off が Auto に戻る | `extension.ts` の `loadSharedStateIfEnabled` が、新旧も `convergencePending` も見ずに `saveState(sharedState)` する。トグルの公開は適用の後 |
+| 5 | npm / pip の書き込みが着地した後に 15 秒で時間切れになると、所有の記録が付かない。次の Off は「Proxy disabled」と出すのに、値は `.npmrc` / `pip.ini` に残る（`preservedExternal`） | `NpmConfigManager.setProxyKeys` は時間切れのキーを `written` に入れない。`PipConfigManager.setProxy` は `residualKeys` を返さない。Git は #138 の `timeoutResidual` で対処済み |
+| 6 | 同期を切った 2 つのウィンドウで、B の普通のコミットが、A が更新したパスワードを SecretStorage の中で古い値に戻す | `ProxyStateManager.persistProxySecrets` が、メモリに持つ資格情報を変更の有無に関係なく書く |
+| 7 | 軽微: Import の「Use Auto Mode」の適用中に Off にすると、Off なのに「switched to Auto mode」が出る。HTTP と HTTPS が別のプロキシで、npm の巻き戻しも失敗したとき、残った `https-proxy` に所有の記録が付かない。SOCKS だけの `ProxyServer` が PAC を隠す | `ImportProxyCommand`（`applied` だけを見る）、`ProxyApplier.markResidualOwned`（主 URL とだけ比べる）、Windows のレジストリの検出 |
+| 8 | 使用中の proxy と同じアドレスのパスワードを Configure で変えると、成功するのに、再読み込みの後に古いパスワードへ戻る | `ProxyStateManager.persistProxySecrets` が、新しい手動 URL を保存した後に、古いパスワードを持ったままの `autoProxyUrl` / `fallbackProxyUrl` を同じキーへ書く。6 と同じ関数 |
+
+- 8 は、Off で手動 URL だけの対照では新しいパスワードが残り、fallback を使用中と、同じアドレスのシステムプロキシの 2 つで古い値に戻った。
+- 1 は資格情報なし、2 は PAC なし、5 は時間切れなしの対照を並べ、対照は正しく動くことを確かめた。
+- 4 は、共有ファイルの読み込みで mode が Auto に戻るところまでを実行で、起動時の再適用（`applyStartupProxyState`）はコードを読んで確かめた。3 の `settings.json` の経路も読んだだけ。
+- 3 を意図した仕様とする記録は、README、CHANGELOG、この記録になかった。直す前にユーザーの判断がいるかもしれない。
+- 2026-12-13 より前の記録で「適用側が検出 URL に資格情報を足し直すかは未確認」としていた点の答えが 1（足し直さない）。
+
+### 直列の unit レーンが落ちる原因（テストだけの問題）
+
+`ProxyRuntimeDiagnostics.requiresAuth.test.ts` が、読み込み時に共有の `scripts/vscode-shim.cjs` の `getConfiguration` などを置き換え、`suiteTeardown` でしか戻さない。直列では、後から読み込まれる #136 のファイルがその置き換えた値を掴む。143 ファイルを 1 つずつ組にして読み込ませ、壊すのがこの 1 ファイルだけなのを確かめた。CI は並列レーンだけを流すので気付かない。
+
+### Learning
+
+- 同じ種類の書き込み（Git / npm / pip）の 1 つで失敗の扱いを直したら、残りの書き手にも同じ失敗を注入して確かめる。#138 は Git の時間切れだけを直し、npm と pip に同じ穴が残っていた。→ rules.md「検証・回帰」
+- mode を廃止・移行したら、その mode を条件にする分岐を全部 grep する。`mode === Manual` の適用条件が 2 か所残り、動かないコードになっていた。→ rules.md「検証・回帰」
+- rules.md の「host lane の既存失敗 7 件」と「CI は host lane を流さない」は古くなっていたので直した（現在の失敗は 0 件、#160 から CI の `extension-host-tests` が全体を流す）。
+
+## 2026-12-22 — 保存済みの資格情報があるシステムプロキシを適用する（#180）
+
+- **Symptom:** システムプロキシのアドレスに資格情報を保存してあるのに、Auto がどのツールにも書かず「Proxy credentials are required but unavailable on this machine」を出す。Off → Auto のトグルでは、正しく書いた後にも同じエラーが残る。
+- **Root cause:** OS は資格情報なしの URL を返し、`getState()` は保存済みの資格情報を付けて返す。この 2 つを文字列で比べる場所が 3 つあった。書き込み前の関門（`runProxyApplyAttempt`）、適用後の消し込み（`clearPendingThenPublish`）、変化の判定（`handleProxyChanged` と `SystemProxyUpdateService`）。
+- **Fix:** 呼び出し元ごとではなく、共有の判断点で直した。`withStoredCredentials` が同じアドレスの資格情報を復元と同じ形で付ける。書き込み計画は、関門が拒むアドレスだけを補う（`withRequiredPlanCredentials`）。同意と `credentialTargetPolicy` は補った後の URL を見る。検出した URL は、これまでどおり資格情報なしで保存する。
+- **Verification:** 修正前は再現テスト 14 件のうち 9 件が失敗し、対照の 5 件は成功。修正後は lint、`tsc`、unit の並列レーン（1729 + 90 passing）、host lane（780 passing、失敗 0）が成功。修正の部品を 1 つずつ外した 9 通りは、どれもテストが検出した。独立検証（別エージェントが自分のスクリプトで 6 項目を実行）も全項目合格で、保存済みの資格情報がない 6 通りの検出は、修正前のビルドと書き込み・通知・最終状態が一致した。流していないもの: 直列の `test:unit`（既知のテスト側の問題）、`test:unit:isolation`、実機の VPN とプロキシ。
+- **Learning:** 関門だけを直すと、書き込みは成功しても、その後の比較が「別の状態になった」と見て `convergencePending` とエラーを残す。値の表現が 2 つあるときは、比べる場所を全部数えてから直す。→ rules.md「検出した URL と `getState()` の URL を文字列で比べない」
+
+## 2026-12-23 — Codex CLI が社内 Wi-Fi で「Reconnecting」になるという報告の調査（コードは変更していない）
+
+- **Symptom:** VS Code の Codex CLI が、社内 Wi-Fi と otak-proxy の組み合わせで Reconnecting を繰り返す（伝聞。報告者の PC は見ていない）。
+- **Root cause（有力、報告者の PC では未確認）:** Codex の既定の通信は WebSocket で、既定の設定ではプロキシを環境変数からしか読まない（0.179.0 のソース）。Codex のプロセスがプロキシなしの環境変数で動いていると、直接接続が塞がれたネットワークで 15 秒の時間切れを繰り返す。古い環境変数が残る場所は 3 つ: 既存のターミナル、Codex の常駐 daemon（新しいターミナルを開いても daemon の起動時の環境変数を使う。公式 README に明記）、VS Code 拡張版の Codex（起動時に `http.proxy` を 1 回だけ読む）。
+- **Verification:** 偽のプロキシとサーバーで `codex exec` を実行。プロキシなし + 直接接続不可は Reconnecting 5/5 の後、117 秒で HTTPS に切り替え。プロキシあり + WebSocket 可は再接続なし。プロキシが WebSocket だけを塞ぐ場合も Reconnecting 5/5 になり、`supports_websockets = false` の独自プロバイダーなら出ない。この PC からは、会社のプロキシ経由の WebSocket は `codex doctor --network-only` で接続成功（HTTP 101）。
+- **Learning:** otak-proxy が値を正しく書いても、起動済みのプロセスには届かない。「新しいターミナルを開く」だけでは、常駐プロセスを持つ CLI には足りない。
+- **Correction（同日）:** `codex app-server daemon restart` だけでは直りきらない。自動更新用のプロセス（`app-server daemon pid-update-loop`）は、動いていればそのまま残り（0.179.0 と 0.180.0 の `ensure_managed_updater` → `start_in_pid_directory` が `Ok(None)` を返す）、次の自動更新では、このプロセスが自分の古い環境変数で daemon を起動し直す。この PC でも 2026-12-23 11:13 の 0.180.0 への自動更新で、古い updater が daemon と新しい updater の両方を起動していた。古い値に戻るところまでは実行で確かめていない（ソースからの判断）。そのため、daemon の起動時刻が新しいことは、新しい環境変数で動いている証拠にならない。README に追記した。
+- **Docs:** README の Troubleshooting に対処を追記した（CLI は `--no-daemon` で切り分けて daemon を再起動、拡張版はウィンドウの再読み込み、残る場合は `codex doctor --network-only`）。独自プロバイダーでの回避は、本物の ChatGPT のサーバーで試していないので README には書いていない。
+
+## 2026-12-23 — Codex が古いプロキシのまま動いているときの通知（#181）
+
+- **Symptom:** otak-proxy が切り替えても、動作中の Codex（VS Code 拡張、共有の daemon）は起動時のプロキシを使い続け、Reconnecting になる。README の手順だけでは、利用者が気付いてから手で直すしかない。
+- **Design:** 動いているプロセスの環境変数は外から変えられず、再起動は作業を中断しうるので、通知してボタンで実行する。判断は `CodexProxyRestartMonitor`（vscode に依存しない）、表示とボタンは `CodexProxyRestartNotification`、Codex への問い合わせは `CodexInvocation`。書き込みの事実は `TerminalEnvConfigManager` の `onProxyWritten` だけが知らせるので、適用の経路は変えていない。
+- **Decisions:** 確認済みの向き先は `globalState` ではなく専用ファイルに置く（VS Code は拡張の `globalState` を丸ごと書くので、別ウィンドウの状態を戻しうる）。5 秒待ってから比べる（Off → On の往復を変化と数えない）。Windows の再起動は `cmd.exe`（npm の `.ps1` は実行ポリシーで止まることがある）、作業フォルダーはホーム（`cmd.exe` は現在のフォルダーを先に探す）。
+- **Verification:** 壊し方 15 通りを 1 つずつ入れ、最初は 14 通りをテストが検出した。残った「保存中に終了すると通知が出る」にはテストを足した。使い捨ての VS Code 1.106.3 で、書き換えた後の値が新しい `cmd.exe` のターミナルに届くことを確認。この PC の Codex には `isCodexServerRunning` が 0.2 秒で true を返した。独立検証（別エージェント）も受け入れ条件 8 項目すべて合格。lint、unit の並列レーン（1759 + 90 passing）、host lane（785 passing、失敗 0）が成功（#182 と同じ実行）。**流していないもの:** 通知のボタンから本物の daemon を再起動すること、Codex 拡張が動いているウィンドウでの表示、macOS / Linux。
+- **Bug found on the way:** 向き先の比較に `removeProxyCredentials` を使うと、資格情報なしの URL はそのまま返り、末尾の `/` の有無だけで「変わった」と判定した。`toPublicProxyHref` に替えた。テストの期待値を実際の値に合わせただけなら見逃していた。
+- **Limits:** daemon は資格情報だけの変更では通知しない（資格情報は保存も比較もしない）。Claude Code の VS Code 拡張（2.1.351）は `http.proxy` を読まず、VS Code の環境変数と `claudeCode.environmentVariables` を使うので、この通知では直らない（ソースで確認、実行はしていない）。Claude Code の CLI は `--bg` / `claude agents` の supervisor だけが同じ問題を持つ（公式文書）。
+- **Learning:** 偽の時計を使うテストで本物のファイルを読むなら、`setImmediate` の回数ではなく本物の時間で待つ。host lane と unit レーンを同時に流した負荷で、200 回では足りずに落ちた。
+
+## 2026-12-23 — 表示を Auto / Off から On / Off に変える（#182）
+
+- **Request:** 「デフォルトはON/OFFだけにしようか」。Auto という名前が分かりにくい。
+- **Change:** 表示だけ。内部のモード（`auto` / `off`）、保存形式、検出・適用・フォールバックは変えていない。バーは `Proxy: On (URL)`、`showProxyUrl` が `false` なら `Proxy: On`。フォールバックかどうかはツールチップだけに出す。16 言語、README、`CLAUDE.md` の文書方針をそろえた。使わなくなったキーは消した。
+- **Guard:** `LocaleCompleteness.test.ts` が、On のすべての状態の文言が `statusbar.proxyOn` で始まることと、`Auto:` などが残っていないことを全言語で確かめる。
+- **Verification:** 上の #181 と同じ実行で成功。独立検証も受け入れ条件 6 項目すべて合格（既存のテストの変更が文言の期待値だけなことも確認）。実際の VS Code の画面で見た目は確認していない。
+- **Learning:** 文言のキーを消すと、キーを文字列で参照するテスト（`t()` は無いキーを例外にしない）は型検査では見つからない。消す前にキー名で `src` と `scripts` を grep する。文言から `{mode}` を外したら、その文言を例に使っていたパラメータ置換の property test が落ちた。
+
+## 2026-12-23 — Claude Code の VS Code 拡張へプロキシを渡す方法の調査（設計案のみ。コードは変更していない）
+
+- **Question:** 拡張（2.1.351）は `http.proxy` を読まない。どこに書けば届き、いつ反映されるか。
+- **Source:** 拡張はセッションを始めるたびに、拡張ホストの `process.env` に `claudeCode.environmentVariables` を重ねて `claude` を起動する。動いているセッションには後から届かない。`claude` 自身は `~/.claude/settings.json`（`CLAUDE_CONFIG_DIR` があればその下）の `env` を読む。
+- **Live test:** 拡張に同梱の `claude.exe` を、隔離した `CLAUDE_CONFIG_DIR`・偽のプロキシ・偽のトークンで 1 セッション動かし続け、`env` の `HTTP_PROXY` / `HTTPS_PROXY` を書き換えた。値の変更は再起動なしで次の送信から効く。キーを消しても動作中のセッションは前のプロキシを使い続ける。`""` にすると直接接続になり、その後でキーを消しても直接接続のまま。URL 内の資格情報は `Proxy-Authorization` として送られ、資格情報なしの URL に替えると送られなくなる。
+- **Side effect found:** プロキシだけを書くと、`127.0.0.1` の HTTP MCP サーバーへの要求もプロキシへ行く。`NO_PROXY` に loopback を入れると直接届く。
+- **Proposal:** `~/.claude/settings.json` の `env` を新しい書き込み先にする。`HTTP_PROXY` / `HTTPS_PROXY` と、無ければ loopback の `NO_PROXY` を書く。利用者が書いた値は変えない。Off は `""` を書いてから自分のキーを消す。資格情報は `credentialTargetPolicy` に従う。
+- **Rejected:** `claudeCode.environmentVariables`（新しいセッションにしか効かない）、拡張ホストの `process.env` の変更（ほかの拡張すべてと、自分の環境変数検出に影響する）、案内だけ（切り替えるたびに手作業が残る）。
+- **Limits:** Windows だけで確認。本物の API・会社のプロキシ・拡張のパネルからの操作は試していない。Claude Code が同じファイルを同時に書いたときの競合は未確認で、実装時に試験する。
+- **Learning:** 設定ファイルの `env` からキーを消すことと、値を無効にすることは別。動作中のプロセスには `""` を書かないと戻らない。
+
+## 2026-12-23 — Codex へ設定ファイルでプロキシを渡せるかの調査（設計案のみ。コードは変更していない）
+
+- **Question:** Claude Code の `settings.json` の `env` に当たるものが Codex にあるか。
+- **`~/.codex/.env`（実行で確認、0.179.0）:** Codex は起動のたびに `CODEX_HOME/.env` を読み、引き継いだ環境変数より優先する（`arg0` の `load_dotenv`）。偽のプロキシで、引き継いだ値より `.env` の値が使われ、空の値なら引き継いだプロキシも使われないことを確認。動作中の `app-server` は `.env` を書き換えても前のプロキシのまま（新しいスレッドでも同じ）。
+- **自動更新プロセスの問題:** 古い環境変数を持つ updater が daemon を起動し直しても、daemon は起動時に `.env` を読むので新しい値になるはず（ソースからの判断。daemon では実行していない）。Off のときに行を消すと updater の古い値に戻るので、空の値を残す必要がある。
+- **`features.respect_system_proxy`（ソースだけで確認）:** 試験的な機能で、既定は無効。URL ごとに OS のプロキシ（PAC / WPAD を含む）を調べ、結果を 60 秒だけ保持する。WebSocket も対象。有効なら動作中の Codex も OS の切り替えに追従する。ただし Windows では OS が「プロキシなし」と答えると環境変数を見ないので、Configure で入れた予備の URL は使われない。Windows と macOS だけ。
+- **Limits:** この PC は OS のプロキシが無効だったので、`respect_system_proxy` の追従は試していない（OS の設定は変えなかった）。macOS / Linux も未確認。
+- **Proposal:** Claude Code の書き込み先と一緒に `~/.codex/.env` を加え、動作中の Codex には #181 の通知を使う。
+
+## 2026-12-23 — Claude Code 拡張が別のプロキシを使っているときの通知（#183）
+
+- **Decision:** 利用者の判断で、Claude Code の `settings.json` にも Codex の `.env` にも書き込まない（上の 2 つの調査の Proposal は採用しない）。通知だけにする。Codex は #181 のまま、Claude Code に通知を足した。
+- **Design:** 再起動では直らないので、Codex と違い「変わったか」ではなく「実際に使う値が otak-proxy の値と違うか」で判断する。使う値は `settings.json` の `env` > `claudeCode.environmentVariables` > VS Code の環境変数。利用者が自分で選んだプロキシ（今の値でも直前の値でもないもの）には通知しない。ボタンは貼り付ける値をコピーして `settings.json` を開くだけ。資格情報は `USER:PASSWORD` に置き換える。Off は `""` を貼り付ける（キーを消すと動作中のセッションは戻らない）。
+- **Structure:** 「落ち着くまで待つ・操作中のウィンドウだけ・1 回だけ」は `SettledRouteCheck`、通知の表示と記録ファイルは `ToolProxyNotice` に出し、#181 もそれを使う。判断は `ClaudeCodeProxyMonitor`、設定の読み取りと貼り付ける値は `ClaudeCodeProxySettings`。
+- **Verification:** 新しいコードを 1 か所ずつ壊す検査は 27 通りすべてをテストが検出（最初に残った 2 通りにはテストを足した）。lint、unit の並列レーン（1784 + 90 passing）、host lane（791 passing、失敗 0）が成功。独立検証（別エージェント）は受け入れ条件 10 項目すべて合格、不具合の指摘なし。
+- **Limits:** プロジェクトの設定と管理者の設定（managed settings）は見ない。直前より前のプロキシが残っている場合は、利用者の値とみなして通知しない。本物の Claude Code 拡張が動くウィンドウでの表示、macOS / Linux は未確認。
+- **Learning:** Git Bash の `grep -c $'\r'` は CRLF のファイルでも 0 を返した。改行の種類は node で調べる。テストで VS Code に開かせたファイルのフォルダーは、閉じた直後は `EBUSY` で消せないので、`fs.rm` に `maxRetries` を付ける。JSON の構文エラーの文言は元のファイルの中身を引用するので、他人の設定ファイルのエラーはログに出さない。
+
+## 2026-12-23 — PR #184 のレビュー指摘 2 件（#181 / #183 の通知、元のコミットは a3a73e3）
+
+- **Symptom 1:** `terminalOffMaskingEnabled` が `false` で、VS Code がプロキシの環境変数を引き継いでいると、Off で「プロキシなし」と記録し、必要なプロキシを消すように案内する。
+- **Root cause / Fix 1:** マスクしない Off は上書きを外すだけで、新しいターミナルは引き継いだ値に戻る。`TerminalEnvConfigManager.proxyWhenOff()` がその値を返し、Off の報告と、Codex の通知の出発点（以前は「Off で始まったなら `''`」）の両方で使う。出発点は指摘になかったが、同じ理由で、起動しただけで誤った通知が出た。
+- **Symptom 2 / Fix 2:** 確認の途中でウィンドウを切り替えると、両方のウィンドウが通知した。`SettledRouteCheck` の `claim` が、受け付ける直前にもう一度フォーカスを確かめる。フォーカスがなければ、次に戻ったときに確認し直す。
+- **Verification:** 指摘 2 のテスト 2 件は修正前のコードで失敗。指摘 1 は、出発点と HTTP だけのプロキシの扱いをそれぞれ壊すとテストが失敗する。lint、unit（1786 + 90 passing）、host lane（793 passing、失敗 0）が成功。
+- **Learning:** `npm run test:unit:parallel` は最初に `out/` をビルドし直す。同時に `npx vscode-test` を流すと、書き換え中のファイルが VS Code 依存と判定されず、失敗ではなく黙って対象から外れる（6 件減った）。ビルドを先に済ませ、host lane は別に流す。件数が前回より減っていないかも見る。
+
+## 2026-12-23 — v3.2.28 リリース（#180 / #181 / #182 / #183 を公開）
+
+**Issue**: #180、#181、#182、#183（マージで自動クローズ）
+**PR**: #184（機能 `a3a73e3`、レビュー対応 `4e93898`、版上げ `b0800c6`、merge `e137ce0`）
+**タグ**: `v3.2.28`（annotated、`Release v3.2.28`、`e137ce0` に打った）
+
+ユーザーの依頼は「リリースまでたのむよ」。版上げは機能の PR に別コミットで入れた（v3.2.25〜v3.2.27 と同じ形。変更は 3 ファイルだけ）。
+
+### リリース前チェック（CLAUDE.md の MUST）
+
+- 追跡している全ファイル: 新しい一致はない。前から入っている `.vscode/settings.json` の組織 ID が 1 件残る（#172、修正の PR #173 は未マージ）。VSIX には入らない。
+- コミットの ID: v3.2.27..HEAD は既存の `tsuyoshi-otake` だけ。新しい ID はない。過去のコミットは書き換えない（2026-10-03 の決定）。
+- PUBLIC、MIT の `LICENSE` あり。直前の公開は v3.2.27。
+
+### Verification
+
+- ローカル（`b0800c6`）: lint、unit（1786 + 90 passing、5 pending）、smoke（4 passing）、`lint:unicode:dist`（383 files）、VSIX の走査（176 走査 + 7 binary）が成功。host lane（793 passing、失敗 0）は `4e93898` で実行し、版上げの後は CI だけで流した。
+- CI: PR の先端 `b0800c6` と main の `e137ce0` が成功。merge コミットの木は PR の先端と同じ。
+- 予行演習: タグの push の前に `check-release-ref.mjs` が `Release ref OK`。
+- publish（run 51250052118）: 1 回目で 4 ジョブとも success。Open VSX は 04:50:15Z、Marketplace は 04:50:36Z に完了。
+- 反映: Open VSX は 04:51:15Z の読み取りで 3.2.28（ジョブの完了から約 1 分）。Marketplace は 04:56:18Z の読み取りで 3.2.28（ジョブの完了から約 6 分）。
+- 同一性: publish の artifact、GitHub Release の asset、Open VSX の `.sha256` が同じ `bf19642846e6e9bb055de56b84bf6198dd8a7dec0a497de5500682c1c3624f9f`（784,079 bytes）。両レジストリの README はパッケージの README と一致した。
+- VSIX の中身: 183 files。v3.2.27 の 175 files から、通知の 8 files が増え、消えたものはない。
+
+### 残るリスク / 範囲外
+
+- 本物の Codex / Claude Code 拡張が動く画面での通知、ボタンからの本物の常駐プロセスの再起動、会社のプロキシ、macOS は確認していない。
+- v3.2.27 の調査で見つけた不具合 2〜8 は、この版でも未修正。
+
+### Learning
+
+- Windows の作業ツリー（CRLF）で作った VSIX と CI の VSIX は、20 files の sha256 が違う。違いは改行だけで、改行をそろえると全 183 files が一致した。比べるときは改行をそろえる。

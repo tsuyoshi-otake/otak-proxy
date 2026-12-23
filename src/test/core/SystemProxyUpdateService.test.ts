@@ -443,6 +443,20 @@ suite('SystemProxyUpdateService Tests', () => {
         sinon.assert.notCalled(notifyStub);
     });
 
+    test('Off never supplies a recently used fallback as a cached system proxy (#174)', async () => {
+        state.mode = ProxyMode.Off;
+        state.manualProxyUrl = state.fallbackProxyUrl = state.autoProxyUrl = 'http://fallback.example:3128';
+        state.usingFallbackProxy = true;
+        state.lastSystemProxyCheck = Date.now();
+        detectStub.resolves({ proxyUrl: null, source: null });
+        await service.checkAndUpdateSystemProxy(new AbortController().signal);
+        sinon.assert.calledOnce(detectStub);
+        assert.strictEqual(state.autoProxyUrl, undefined);
+        assert.strictEqual(state.usingFallbackProxy, false);
+        assert.strictEqual(state.manualProxyUrl, 'http://fallback.example:3128');
+        sinon.assert.notCalled(applyProxyStub);
+    });
+
     test('Non-Auto + no autoProxyUrl: detection runs even with recent timestamp', async () => {
         state.mode = ProxyMode.Off;
         state.lastSystemProxyCheck = Date.now() - 30_000;
@@ -715,7 +729,7 @@ suite('SystemProxyUpdateService Tests', () => {
             test(`${name} is proof: Auto leaves OFF on the fallback, applies it, and says so`, async () => {
                 connectionTester!.testProxyAuto.resolves(failed(result));
 
-                assert.strictEqual(await service.retestManualFallback(), true);
+                assert.strictEqual(await service.retestManualFallback(), 'settled');
 
                 sinon.assert.calledOnceWithExactly(connectionTester!.testProxyAuto, manual);
                 sinon.assert.calledWith(applyProxyStub, manual, true);
@@ -733,7 +747,7 @@ suite('SystemProxyUpdateService Tests', () => {
             test(`${name} keeps Auto: OFF and writes nothing`, async () => {
                 connectionTester!.testProxyAuto.resolves(failed(result));
 
-                assert.strictEqual(await service.retestManualFallback(), true, 'a test ran');
+                assert.strictEqual(await service.retestManualFallback(), 'waiting');
 
                 sinon.assert.calledOnce(connectionTester!.testProxyAuto);
                 sinon.assert.notCalled(saveStateStub);
@@ -760,7 +774,7 @@ suite('SystemProxyUpdateService Tests', () => {
                 arrange();
                 const before = { ...state };
 
-                assert.strictEqual(await service.retestManualFallback(), false);
+                assert.strictEqual(await service.retestManualFallback(), 'skipped');
 
                 if (connectionTester) {
                     sinon.assert.notCalled(connectionTester.testProxyAuto);
@@ -777,7 +791,7 @@ suite('SystemProxyUpdateService Tests', () => {
                 return failed({ success: true, errors: [] });
             });
 
-            assert.strictEqual(await service.retestManualFallback(), true);
+            assert.strictEqual(await service.retestManualFallback(), 'settled');
 
             assert.strictEqual(state.mode, ProxyMode.Off);
             assert.strictEqual(state.usingFallbackProxy, false);

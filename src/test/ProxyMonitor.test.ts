@@ -16,7 +16,6 @@ import { TestResult } from '../utils/ProxyUtils';
 import type { ReachabilityChange } from '../monitoring/ProxyMonitorConnection';
 import { captureLogicalGeneration } from '../core/LogicalGeneration';
 import { ProxyMode, ProxyState } from '../core/types';
-import { detectionSplitRoutingIdentity } from '../config/DetectedProxyValue';
 
 // Mock SystemProxyDetector for testing
 class MockSystemProxyDetector {
@@ -889,7 +888,8 @@ suite('ProxyMonitor Connection Testing Integration', () => {
 
             await check();
 
-            const expected = { startedGeneration: generation, routing: detectionSplitRoutingIdentity(detected) };
+            const { kind, httpUrl, httpsUrl, bypass } = detected;
+            const expected = { startedGeneration: generation, routing: { kind, httpUrl, httpsUrl, bypass } };
             assert.strictEqual(recorded.tests.length, 1);
             assert.strictEqual(recorded.flips.length, 1);
             assert.strictEqual(recorded.changes.length, 1);

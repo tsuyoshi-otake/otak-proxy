@@ -282,6 +282,7 @@ export class ProxyRemediationService {
         const applyOptions: ProxyApplyOptions = {
             silent: options.silent,
             showProgress: options.showProgress,
+            ...(options.suppressSuccess ? { suppressSuccess: true } : {}),
             kind: options.kind,
             httpUrl: options.httpUrl,
             httpsUrl: options.httpsUrl,

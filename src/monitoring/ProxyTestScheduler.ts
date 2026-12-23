@@ -32,6 +32,7 @@ const MAX_INTERVAL_MS = MAX_CONNECTION_TEST_INTERVAL;
 export class ProxyTestScheduler {
     private tester: ProxyConnectionTester;
     private interval?: ReturnType<typeof setInterval>;
+    private nextTestAt?: number;
     private testIntervalMs: number;
     private active: boolean;
     private currentProxyUrl?: string;
@@ -70,7 +71,9 @@ export class ProxyTestScheduler {
         Logger.log(`ProxyTestScheduler started: interval=${this.testIntervalMs}ms`);
 
         // Start the interval timer
+        this.nextTestAt = Date.now() + this.testIntervalMs;
         this.interval = setInterval(async () => {
+            this.nextTestAt = Date.now() + this.testIntervalMs;
             await this.executeTest();
         }, this.testIntervalMs);
     }
@@ -85,6 +88,7 @@ export class ProxyTestScheduler {
         }
 
         this.active = false;
+        this.nextTestAt = undefined;
         this.currentProxyUrl = undefined;
         this.onTestComplete = undefined;
 
@@ -161,6 +165,10 @@ export class ProxyTestScheduler {
         return this.testIntervalMs;
     }
 
+    getNextTestAt(): number | undefined {
+        return this.nextTestAt;
+    }
+
     /**
      * Get current proxy URL being tested
      *
@@ -183,13 +191,26 @@ export class ProxyTestScheduler {
             return;
         }
 
+        // A stop/restart can install a new callback for the very same URL.
+        // The timer identity ties both awaits to the original subscription.
+        const interval = this.interval;
+        const url = this.currentProxyUrl;
+        const isCurrent = () => interval === this.interval && url === this.currentProxyUrl;
         try {
             const startedGeneration = this.captureGeneration
                 ? await this.captureGeneration()
                 : undefined;
-            const result = await this.tester.testProxyAuto(this.currentProxyUrl);
-            this.onTestComplete(startedGeneration ? { ...result, startedGeneration } : result);
+            if (!isCurrent() || this.tester.isTestInProgress()) {
+                return;
+            }
+            const result = await this.tester.testProxyAuto(url);
+            if (isCurrent()) {
+                this.onTestComplete(startedGeneration ? { ...result, startedGeneration } : result);
+            }
         } catch (error) {
+            if (!isCurrent()) {
+                return;
+            }
             const errorMsg = error instanceof Error ? error.message : 'Unknown error';
             Logger.error('ProxyTestScheduler test error:', errorMsg);
         }

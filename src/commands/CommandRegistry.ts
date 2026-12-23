@@ -9,7 +9,7 @@
  */
 
 import * as vscode from 'vscode';
-import { ProxyMode, ProxyState, StateCommitResult, SystemProxyCheckOutcome } from '../core/types';
+import { FallbackCheck, ProxyActivity, ProxyMode, ProxyState, StateCommitResult, SystemProxyCheckOutcome } from '../core/types';
 import { Logger } from '../utils/Logger';
 import { CommandContext } from './types';
 import { executeToggleProxy } from './ToggleProxyCommand';
@@ -46,10 +46,11 @@ export interface CommandRegistryConfig {
     getNextMode: (currentMode: ProxyMode) => ProxyMode;
 
     // Proxy operations
-    applyProxySettings: (url: string, enabled: boolean, context?: vscode.ExtensionContext) => Promise<boolean>;
+    applyProxySettings: (url: string, enabled: boolean, context?: vscode.ExtensionContext, suppressSuccess?: boolean) => Promise<boolean>;
+    setToggleActivity?: (activity: ProxyActivity | undefined) => void;
     updateStatusBar: (state: ProxyState) => void;
-    checkAndUpdateSystemProxy: (context: vscode.ExtensionContext) => Promise<SystemProxyCheckOutcome>;
-    startSystemProxyMonitoring: (context: vscode.ExtensionContext) => Promise<void>;
+    checkAndUpdateSystemProxy: (context: vscode.ExtensionContext, signal?: AbortSignal) => Promise<SystemProxyCheckOutcome>;
+    startSystemProxyMonitoring: (context: vscode.ExtensionContext, fallback?: FallbackCheck, signal?: AbortSignal) => Promise<void>;
     stopSystemProxyMonitoring: (context: vscode.ExtensionContext) => Promise<void>;
 
     // Utilities
@@ -66,7 +67,8 @@ export interface CommandRegistryConfig {
         showProgressNotification: <T>(
             title: string,
             task: (progress: vscode.Progress<{ message?: string; increment?: number }>) => Promise<T>,
-            cancellable?: boolean
+            cancellable?: boolean,
+            onCancel?: () => void
         ) => Promise<T>;
     };
     sanitizer: {
@@ -111,10 +113,11 @@ export class CommandRegistry {
             publishProxyState: (state) => this.config.publishProxyState(context, state),
             getActiveProxyUrl: this.config.getActiveProxyUrl,
             getNextMode: this.config.getNextMode,
-            applyProxySettings: (url, enabled) => this.config.applyProxySettings(url, enabled, context),
+            applyProxySettings: (url, enabled, suppressSuccess) => this.config.applyProxySettings(url, enabled, context, suppressSuccess),
+            setToggleActivity: this.config.setToggleActivity,
             updateStatusBar: this.config.updateStatusBar,
-            checkAndUpdateSystemProxy: () => this.config.checkAndUpdateSystemProxy(context),
-            startSystemProxyMonitoring: () => this.config.startSystemProxyMonitoring(context),
+            checkAndUpdateSystemProxy: signal => this.config.checkAndUpdateSystemProxy(context, signal),
+            startSystemProxyMonitoring: (fallback, signal) => this.config.startSystemProxyMonitoring(context, fallback, signal),
             stopSystemProxyMonitoring: () => this.config.stopSystemProxyMonitoring(context),
             userNotifier: this.config.userNotifier,
             sanitizer: this.config.sanitizer

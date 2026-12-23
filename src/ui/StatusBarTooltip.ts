@@ -1,13 +1,17 @@
 import * as vscode from 'vscode';
-import { ProxyMode, ProxyState } from '../core/types';
+import { ProxyActivity, ProxyMode, ProxyState, ProxyTestResult } from '../core/types';
 import { I18nManager } from '../i18n/I18nManager';
 import { InputSanitizer } from '../validation/InputSanitizer';
 import { Logger } from '../utils/Logger';
 import type { LastCheckInfo, MonitorState } from './StatusBarManager';
-import { getUrlDisplay } from './StatusBarDisplay';
+import { getUrlDisplay, getOnOffLabel } from './StatusBarDisplay';
 
 export interface StatusBarTooltipOptions {
-    state: ProxyState;
+    state: Pick<ProxyState, 'mode' | 'manualProxyUrl' | 'autoProxyUrl' | 'usingFallbackProxy' |
+        'autoModeOff' | 'targetOutcomes' | 'lastTestTimestamp'> & {
+        lastTestResult?: Pick<ProxyTestResult, 'success' | 'failureKind' | 'timestamp'>;
+    };
+    activity?: ProxyActivity;
     statusText: string;
     monitorState: MonitorState | null;
     lastCheck: LastCheckInfo | null;
@@ -23,9 +27,13 @@ export function buildStatusBarTooltip(options: StatusBarTooltipOptions): vscode.
     tooltip.supportThemeIcons = true;
 
     tooltip.appendMarkdown(`**${options.i18n.t('statusbar.tooltip.title')}**\n\n`);
-    appendKeyValue(tooltip, options.i18n.t('statusbar.tooltip.currentMode'), options.state.mode.toUpperCase());
+    if (!options.activity) {
+        appendKeyValue(tooltip, options.i18n.t('statusbar.tooltip.currentMode'), getOnOffLabel(options.state.mode, options.i18n));
+    }
     appendKeyValue(tooltip, options.i18n.t('statusbar.tooltip.status'), options.statusText);
 
+    appendConnectionInfo(tooltip, options);
+    appendTargetOutcomes(tooltip, options);
     appendAutoCheckInfo(tooltip, options);
     appendMonitoringInfo(tooltip, options);
     appendProxyUrls(tooltip, options);
@@ -34,6 +42,60 @@ export function buildStatusBarTooltip(options: StatusBarTooltipOptions): vscode.
     appendCommandLinks(tooltip, options);
 
     return tooltip;
+}
+
+function testResultLabel(test: NonNullable<StatusBarTooltipOptions['state']['lastTestResult']>): string {
+    if (test.success) {
+        return 'statusbar.tooltip.passed';
+    }
+    switch (test.failureKind) {
+        case 'endpointUnreachable': return 'statusbar.tooltip.unreachable';
+        case 'authRequired': return 'statusbar.tooltip.authRequired';
+        case 'timeout': return 'statusbar.tooltip.timeout';
+        case 'dns': return 'statusbar.tooltip.dns';
+        default: return 'statusbar.tooltip.failed';
+    }
+}
+
+function appendConnectionInfo(tooltip: vscode.MarkdownString, options: StatusBarTooltipOptions): void {
+    const { state, activity, monitorState, i18n } = options;
+    const test = state.lastTestResult;
+    if (test) {
+        const timestamp = test.timestamp ?? state.lastTestTimestamp;
+        const time = timestamp ? ` · ${new Date(timestamp).toLocaleTimeString()}` : '';
+        appendKeyValue(tooltip, i18n.t('statusbar.tooltip.lastTest'), i18n.t(testResultLabel(test)) + time);
+    }
+    // An active manual fallback is not tested periodically. The monitor can
+    // still report an estimate from the previous waiting state during recovery.
+    const periodic = !activity && state.mode === ProxyMode.Auto && monitorState?.isActive &&
+        (!state.usingFallbackProxy || state.autoModeOff);
+    const next = activity?.kind === 'retrying' ? activity.retryAt :
+        periodic ? monitorState.nextConnectionTestAt : undefined;
+    if (next && next > Date.now()) {
+        appendKeyValue(tooltip, i18n.t('statusbar.tooltip.nextTest'), new Date(next).toLocaleTimeString());
+    }
+}
+
+function appendTargetOutcomes(tooltip: vscode.MarkdownString, options: StatusBarTooltipOptions): void {
+    const { state, i18n } = options;
+    const labels = {
+        vscode: 'VS Code', git: 'Git', npm: 'npm', pip: 'pip',
+        terminalEnv: i18n.t('statusbar.tooltip.terminal')
+    };
+    const groups = new Map<string, string[]>();
+    for (const key of Object.keys(labels) as (keyof typeof labels)[]) {
+        const outcome = state.targetOutcomes?.[key];
+        if (outcome) {
+            const label = outcome === 'failed' ? 'statusbar.tooltip.failed' : `statusbar.target.${outcome}`;
+            const group = groups.get(label) ?? [];
+            group.push(labels[key]);
+            groups.set(label, group);
+        }
+    }
+    if (groups.size) {
+        const targets = Array.from(groups, ([label, tools]) => `${i18n.t(label)} · ${tools.join(', ')}`);
+        appendKeyValue(tooltip, i18n.t('statusbar.tooltip.targets'), targets.join('\n'));
+    }
 }
 
 function appendKeyValue(tooltip: vscode.MarkdownString, label: string, value: unknown): void {
@@ -82,7 +144,7 @@ function appendProxyUrls(tooltip: vscode.MarkdownString, options: StatusBarToolt
         );
     }
 
-    if (state.autoProxyUrl) {
+    if (state.autoProxyUrl && !state.usingFallbackProxy) {
         appendKeyValue(
             tooltip,
             i18n.t('statusbar.tooltip.systemProxy'),
@@ -92,14 +154,18 @@ function appendProxyUrls(tooltip: vscode.MarkdownString, options: StatusBarToolt
 }
 
 function appendCommandLinks(tooltip: vscode.MarkdownString, options: StatusBarTooltipOptions): void {
-    const { i18n, registeredCommands, showUrl } = options;
+    const { i18n, registeredCommands, showUrl, activity } = options;
     const toggleUrlIcon = showUrl ? '$(eye-closed)' : '$(eye)';
     const toggleUrlLabel = showUrl
         ? i18n.t('statusbar.link.hideProxyUrl')
         : i18n.t('statusbar.link.showProxyUrl');
 
+    const checking = activity?.kind === 'checking' || activity?.kind === 'retrying';
+    const toggleLabel = checking
+        ? i18n.t(activity.cancellable ? 'statusbar.tooltip.cancelCheck' : 'statusbar.tooltip.turnOff')
+        : i18n.t('statusbar.link.toggleMode');
     const commandLinks = [
-        { icon: '$(sync)', label: i18n.t('statusbar.link.toggleMode'), command: 'otak-proxy.toggleProxy' },
+        { icon: '$(sync)', label: toggleLabel, command: 'otak-proxy.toggleProxy' },
         { icon: '$(gear)', label: i18n.t('statusbar.link.configureManual'), command: 'otak-proxy.configureUrl' },
         { icon: '$(cloud-download)', label: i18n.t('statusbar.link.importSystem'), command: 'otak-proxy.importProxy' },
         { icon: '$(debug-start)', label: i18n.t('statusbar.link.testProxy'), command: 'otak-proxy.testProxy' },

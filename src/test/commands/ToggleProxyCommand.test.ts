@@ -362,16 +362,28 @@ suite('ToggleProxyCommand Unit Tests', () => {
         }
     });
 
-    test('should serialize rapid toggles and apply each transition in order', async () => {
+    test('a pair of clicks from Off before the initial read does not write or start monitoring', async () => {
+        const { ctx, getState, applyCalls, monitorCalls } = createContext({ mode: ProxyMode.Off }, async () => {});
+        const results = await Promise.all([executeToggleProxy(ctx), executeToggleProxy(ctx)]);
+        assert.ok(results.every(result => result.success));
+        assert.strictEqual(getState().mode, ProxyMode.Off);
+        assert.deepStrictEqual(applyCalls, []);
+        assert.deepStrictEqual(monitorCalls, []);
+    });
+
+    test('should serialize rapid toggles once a write has started, without announcing or monitoring the intermediate Auto', async () => {
         let setDetectedProxy: (() => void) | undefined;
         let activeApplyCount = 0;
         let maxActiveApplyCount = 0;
+        let markWriting!: () => void;
+        const writing = new Promise<void>(resolve => { markWriting = resolve; });
 
         const { ctx, getState, applyCalls, monitorCalls } = createContext(
             { mode: ProxyMode.Off },
             async () => setDetectedProxy?.(),
             async () => {
                 activeApplyCount++;
+                markWriting();
                 maxActiveApplyCount = Math.max(maxActiveApplyCount, activeApplyCount);
                 await new Promise<void>(resolve => setTimeout(resolve, 20));
                 activeApplyCount--;
@@ -384,10 +396,10 @@ suite('ToggleProxyCommand Unit Tests', () => {
             state.systemProxyDetected = true;
         };
 
-        const [firstResult, secondResult] = await Promise.all([
-            executeToggleProxy(ctx),
-            executeToggleProxy(ctx)
-        ]);
+        const success = sandbox.spy(ctx.userNotifier, 'showSuccess');
+        const first = executeToggleProxy(ctx);
+        await writing;
+        const [firstResult, secondResult] = await Promise.all([first, executeToggleProxy(ctx)]);
         const state = getState();
 
         assert.strictEqual(firstResult.success, true);
@@ -398,7 +410,8 @@ suite('ToggleProxyCommand Unit Tests', () => {
             { url: 'http://system.example.com:8080', enabled: true },
             { url: '', enabled: false }
         ]);
-        assert.deepStrictEqual(monitorCalls, ['start', 'stop']);
+        assert.deepStrictEqual(monitorCalls, ['stop']);
+        sinon.assert.calledOnceWithExactly(success, 'message.proxyDisabled');
     });
 
     test('should move to Auto OFF and release the queue even while the system-proxy warning is unanswered', async () => {
