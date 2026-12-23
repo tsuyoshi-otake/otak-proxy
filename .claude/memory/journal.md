@@ -3104,3 +3104,36 @@ v3.2.23 の後に main に入った変更を公開した。利用者に見える
 - **Symptom 2 / Fix 2:** 確認の途中でウィンドウを切り替えると、両方のウィンドウが通知した。`SettledRouteCheck` の `claim` が、受け付ける直前にもう一度フォーカスを確かめる。フォーカスがなければ、次に戻ったときに確認し直す。
 - **Verification:** 指摘 2 のテスト 2 件は修正前のコードで失敗。指摘 1 は、出発点と HTTP だけのプロキシの扱いをそれぞれ壊すとテストが失敗する。lint、unit（1786 + 90 passing）、host lane（793 passing、失敗 0）が成功。
 - **Learning:** `npm run test:unit:parallel` は最初に `out/` をビルドし直す。同時に `npx vscode-test` を流すと、書き換え中のファイルが VS Code 依存と判定されず、失敗ではなく黙って対象から外れる（6 件減った）。ビルドを先に済ませ、host lane は別に流す。件数が前回より減っていないかも見る。
+
+## 2026-12-23 — v3.2.28 リリース（#180 / #181 / #182 / #183 を公開）
+
+**Issue**: #180、#181、#182、#183（マージで自動クローズ）
+**PR**: #184（機能 `a3a73e3`、レビュー対応 `4e93898`、版上げ `b0800c6`、merge `e137ce0`）
+**タグ**: `v3.2.28`（annotated、`Release v3.2.28`、`e137ce0` に打った）
+
+ユーザーの依頼は「リリースまでたのむよ」。版上げは機能の PR に別コミットで入れた（v3.2.25〜v3.2.27 と同じ形。変更は 3 ファイルだけ）。
+
+### リリース前チェック（CLAUDE.md の MUST）
+
+- 追跡している全ファイル: 新しい一致はない。前から入っている `.vscode/settings.json` の組織 ID が 1 件残る（#172、修正の PR #173 は未マージ）。VSIX には入らない。
+- コミットの ID: v3.2.27..HEAD は既存の `tsuyoshi-otake` だけ。新しい ID はない。過去のコミットは書き換えない（2026-10-03 の決定）。
+- PUBLIC、MIT の `LICENSE` あり。直前の公開は v3.2.27。
+
+### Verification
+
+- ローカル（`b0800c6`）: lint、unit（1786 + 90 passing、5 pending）、smoke（4 passing）、`lint:unicode:dist`（383 files）、VSIX の走査（176 走査 + 7 binary）が成功。host lane（793 passing、失敗 0）は `4e93898` で実行し、版上げの後は CI だけで流した。
+- CI: PR の先端 `b0800c6` と main の `e137ce0` が成功。merge コミットの木は PR の先端と同じ。
+- 予行演習: タグの push の前に `check-release-ref.mjs` が `Release ref OK`。
+- publish（run 51250052118）: 1 回目で 4 ジョブとも success。Open VSX は 04:50:15Z、Marketplace は 04:50:36Z に完了。
+- 反映: Open VSX は 04:51:15Z の読み取りで 3.2.28（ジョブの完了から約 1 分）。Marketplace は 04:56:18Z の読み取りで 3.2.28（ジョブの完了から約 6 分）。
+- 同一性: publish の artifact、GitHub Release の asset、Open VSX の `.sha256` が同じ `bf19642846e6e9bb055de56b84bf6198dd8a7dec0a497de5500682c1c3624f9f`（784,079 bytes）。両レジストリの README はパッケージの README と一致した。
+- VSIX の中身: 183 files。v3.2.27 の 175 files から、通知の 8 files が増え、消えたものはない。
+
+### 残るリスク / 範囲外
+
+- 本物の Codex / Claude Code 拡張が動く画面での通知、ボタンからの本物の常駐プロセスの再起動、会社のプロキシ、macOS は確認していない。
+- v3.2.27 の調査で見つけた不具合 2〜8 は、この版でも未修正。
+
+### Learning
+
+- Windows の作業ツリー（CRLF）で作った VSIX と CI の VSIX は、20 files の sha256 が違う。違いは改行だけで、改行をそろえると全 183 files が一致した。比べるときは改行をそろえる。
