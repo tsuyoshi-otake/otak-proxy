@@ -3191,3 +3191,11 @@ v3.2.24 のリリース前に、初めて追跡ファイル全部を走査し、
 ### Learning
 
 - Windows の作業ツリー（CRLF）で作った VSIX と CI の VSIX は、20 files の sha256 が違う。違いは改行だけで、改行をそろえると全 183 files が一致した。比べるときは改行をそろえる。
+
+## 2026-12-23 — PR #173（#172）に main を取り込んだ。main の CI が 1 回、外部の通信で落ちた
+
+- **Merge:** 衝突は journal.md の追記同士だけ。両方を残し、日付順に並べた。取り込み後に lint と unit（1788 + 90 passing、5 pending）が成功。増えた 2 件は UUID のガード。
+- **Symptom:** PR #185 のマージ後の main の CI（run 51270770193）で `Extension host tests` が失敗した。テストは 1 件も始まっていない。
+- **Root cause:** `vscode-test` が最初に VS Code の版を問い合わせる通信（`Resolving version...`）が `ETIMEDOUT` になった。コードは無関係で、同じ木が PR #185 の CI で成功していた。
+- **Fix:** `gh run rerun <run-id> --failed`。2 回目は成功した。
+- **Learning:** main の CI は、マージの後に結果まで見る。host lane が `Resolving version...` の直後に落ちたら、先に同じ木の成功した run があるかを `git rev-parse <sha>^{tree}` で比べる。
