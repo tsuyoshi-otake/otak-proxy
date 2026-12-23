@@ -1,5 +1,6 @@
 import type { AppliedProxySource, ProxyState } from '../core/types';
 import type { ProxyValueKind } from '../core/v3Types';
+import { withStoredCredentials } from '../utils/ProxyStateSanitizer';
 import type { DetectionSource, ProxyDetectionWithSource } from './SystemProxyDetector';
 
 /**
@@ -139,4 +140,32 @@ export function detectionSplitRoutingIdentity(detection: SplitRoutingFields): st
 /** {@link detectionSplitRoutingIdentity} for the split fields committed in state. */
 export function splitRoutingIdentity(state: ProxyState): string {
     return JSON.stringify(splitApplyOptionsFromState(state) ?? null);
+}
+
+function urlWithStoredCredentials(url: string | undefined, stored: ProxyState): string | undefined {
+    return url && withStoredCredentials(url, stored);
+}
+
+/**
+ * `state` with the credentials `stored` holds for the addresses its detected
+ * URLs name (#180). For comparing a state that adopted a detection with a
+ * hydrated one: a detection without credentials says nothing about them, so
+ * they are no difference. The detected URLs are still saved as detected.
+ */
+export function withStoredDetectionCredentials(state: ProxyState, stored: ProxyState): ProxyState {
+    return {
+        ...state,
+        autoProxyUrl: urlWithStoredCredentials(state.autoProxyUrl, stored),
+        autoHttpProxyUrl: urlWithStoredCredentials(state.autoHttpProxyUrl, stored),
+        autoHttpsProxyUrl: urlWithStoredCredentials(state.autoHttpsProxyUrl, stored)
+    };
+}
+
+/** Whether the hydrated `state` already routes the way `detection` does. */
+export function stateHoldsRouting(state: ProxyState, detection: SplitRoutingFields): boolean {
+    return splitRoutingIdentity(state) === detectionSplitRoutingIdentity({
+        ...detection,
+        httpUrl: urlWithStoredCredentials(detection.httpUrl, state),
+        httpsUrl: urlWithStoredCredentials(detection.httpsUrl, state)
+    });
 }

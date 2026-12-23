@@ -19,7 +19,7 @@ const NON_ENGLISH_NON_JAPANESE = LOCALES.filter(locale => locale !== 'en' && loc
 // Keys that were English text in the 14 locales before #108.
 const PREVIOUSLY_ENGLISH_KEYS = [
     'command.diagnoseProxy', 'config.statusBarTooltip', 'warning.unsupportedAutoConfig',
-    'statusbar.autoUnsupported', 'statusbar.autoFallbackIgnoringAutoConfig',
+    'statusbar.autoUnsupported',
     'statusbar.tooltip.autoUnsupported', 'statusbar.tooltip.autoFallbackIgnoringAutoConfig',
     'fallback.ignoringAutoConfig', 'config.diagnosticsEnabled', 'config.automaticRemediationEnabled',
     'config.hostUserLockEnabled', 'config.automaticRetryEnabled', 'config.remediationDelayedRetryMs',
@@ -83,6 +83,25 @@ suite('Locale files stay complete (#108)', () => {
                 key => messages[key] === english[key] && !SAME_IN_EVERY_LOCALE.has(key)
             );
             assert.deepStrictEqual(stillEnglish, [], `${locale}.json still has English text`);
+        }
+    });
+
+    test('the status bar reads On or Off in every locale, with one word for On (#182)', () => {
+        const states = [
+            'statusbar.autoWithUrl', 'statusbar.autoNoProxy', 'statusbar.autoOff',
+            'statusbar.autoUnsupported', 'statusbar.autoApplyBlocked', 'statusbar.manualNotConfigured'
+        ];
+        for (const locale of LOCALES) {
+            const messages = load(locale);
+            const on = messages['statusbar.proxyOn'];
+            assert.ok(on.toLowerCase().includes(messages['statusbar.modeOn'].toLowerCase()), `${locale}: ${on}`);
+            assert.notStrictEqual(messages['statusbar.modeOn'], messages['statusbar.modeOff'], locale);
+            for (const key of states) {
+                assert.ok(messages[key].startsWith(on), `${locale}.json ${key}: "${messages[key]}" does not start with "${on}"`);
+            }
+            for (const key of Object.keys(messages).filter(k => k.startsWith('statusbar.') || k.startsWith('message.'))) {
+                assert.doesNotMatch(messages[key], /\bAuto( Mode|:| \()|\bManual( Mode|:)/, `${locale}.json ${key}`);
+            }
         }
     });
 

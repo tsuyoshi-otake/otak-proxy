@@ -120,7 +120,7 @@ suite('StatusBarManager Fallback Display Tests', () => {
             assert.strictEqual(mockStatusBarItem.text, '$(sync~spin) Retrying 2/3');
             assert.ok(tooltip().includes(new Date(retryAt).toLocaleTimeString()));
             statusBarManager.setActivity(undefined);
-            assert.strictEqual(mockStatusBarItem.text, '$(clock) Auto: Waiting');
+            assert.strictEqual(mockStatusBarItem.text, '$(clock) Proxy: On (waiting)');
             assert.ok(!tooltip().includes('Click to cancel'));
 
             statusBarManager.setActivity({ kind: 'checking' });
@@ -209,9 +209,9 @@ suite('StatusBarManager Fallback Display Tests', () => {
 
             statusBarManager.update(state);
 
-            // Should show Auto mode with fallback indication
-            assert.ok(mockStatusBarItem.text.includes('Auto') || mockStatusBarItem.text.includes('auto'),
-                `Status bar should indicate Auto mode with fallback: ${mockStatusBarItem.text}`);
+            // The bar says On and the URL; the tooltip says it is the fallback (#182)
+            assert.strictEqual(mockStatusBarItem.text, '$(plug) Proxy: On (http://fallback.example.com:8080/)');
+            assert.ok((mockStatusBarItem.tooltip as vscode.MarkdownString).value.includes('fallback'));
         });
 
         test('should mask credentials in status bar text and tooltip', () => {
@@ -260,8 +260,7 @@ suite('StatusBarManager Fallback Display Tests', () => {
 
             statusBarManager.update(state);
 
-            assert.ok(mockStatusBarItem.text.includes('Auto') || mockStatusBarItem.text.includes('auto'),
-                `Status bar should indicate Auto mode: ${mockStatusBarItem.text}`);
+            assert.strictEqual(mockStatusBarItem.text, '$(sync) Proxy: On (http://system.example.com:8080/)');
         });
 
         test('should display OFF when mode is Off', () => {
@@ -310,14 +309,12 @@ suite('StatusBarManager Fallback Display Tests', () => {
                             );
                         } else if (state.mode === ProxyMode.Auto) {
                             assert.ok(
-                                mockStatusBarItem.text.toLowerCase().includes('auto') ||
-                                mockStatusBarItem.text.includes('sync'),
+                                mockStatusBarItem.text.includes('Proxy: On'),
                                 `Auto mode should be indicated in status bar: ${mockStatusBarItem.text}`
                             );
                         } else if (state.mode === ProxyMode.Manual) {
                             assert.ok(
-                                mockStatusBarItem.text.toLowerCase().includes('manual') ||
-                                mockStatusBarItem.text.includes('plug'),
+                                mockStatusBarItem.text.includes('Proxy: On'),
                                 `Manual mode should be indicated in status bar: ${mockStatusBarItem.text}`
                             );
                         }

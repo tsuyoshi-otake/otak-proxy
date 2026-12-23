@@ -1,4 +1,9 @@
-import { clearDetectedSplitFields, detectionSplitRoutingIdentity, splitRoutingIdentity } from '../config/DetectedProxyValue';
+import {
+    clearDetectedSplitFields,
+    splitRoutingIdentity,
+    stateHoldsRouting,
+    withStoredDetectionCredentials
+} from '../config/DetectedProxyValue';
 import { isUnsupportedAutoConfig } from '../config/SystemProxyDetector';
 import { unsupportedAutoConfigKindLabel } from '../diagnostics/unsupportedAutoConfig';
 import { showFallbackProxy } from './ProxyApplierNotifications';
@@ -69,8 +74,8 @@ export async function handleProxyChanged(
         return 'settled';
     }
 
-    const previousProxy = state.autoProxyUrl;
-    const previousSplitRouting = splitRoutingIdentity(state);
+    const previous = { ...state };
+    const previousProxy = previous.autoProxyUrl;
     const wasAutoModeOff = state.autoModeOff === true;
     applyProxyDetectionResultToState(state, result);
     // One endpoint keeps its verdict however the URL is spelled (#97).
@@ -89,7 +94,10 @@ export async function handleProxyChanged(
     const fallbackEngaged = fallback === 'engaged';
 
     const recoveredFromAutoOff = wasAutoModeOff && state.autoModeOff === false;
-    const samePrimaryProxy = previousProxy === state.autoProxyUrl;
+    // The stored URLs carry the credentials of their addresses, the detected
+    // ones do not: that alone is no change (#180).
+    const comparable = withStoredDetectionCredentials(state, previous);
+    const samePrimaryProxy = previousProxy === comparable.autoProxyUrl;
     // Auto: OFF removed the proxy because this endpoint did not answer. The
     // same endpoint without proof that it is alive again says nothing new
     // about that, so whatever else changed (per-scheme URLs, bypass, the URL's
@@ -108,7 +116,7 @@ export async function handleProxyChanged(
     // the split fields are applied on that path (#93).
     const unchanged =
         samePrimaryProxy &&
-        previousSplitRouting === splitRoutingIdentity(state) &&
+        splitRoutingIdentity(previous) === splitRoutingIdentity(comparable) &&
         !recoveredFromAutoOff &&
         !fallbackEngaged &&
         !hasKnownEnableFailure(state);
@@ -144,7 +152,7 @@ export async function handleProxyChanged(
     }
     const latest = await context.proxyStateManager.getState();
     context.updateStatusBar?.(latest);
-    if (applied && latest.mode === ProxyMode.Auto && latest.autoProxyUrl === state.autoProxyUrl &&
+    if (applied && latest.mode === ProxyMode.Auto && sameProxyEndpoint(latest.autoProxyUrl, state.autoProxyUrl) &&
         !latest.convergencePending && !latest.lastError && !latest.applyBlocked) {
         notifyProxyChange(context, state, result, previousProxy, fallbackEngaged);
     }
@@ -192,7 +200,7 @@ function stateHoldsDetection(state: ProxyState, result: ProxyDetectionResult): b
         return !state.autoProxyUrl && state.lastDetectionKind === 'direct';
     }
     return sameProxyEndpoint(state.autoProxyUrl, result.proxyUrl) &&
-        splitRoutingIdentity(state) === detectionSplitRoutingIdentity(result);
+        stateHoldsRouting(state, result);
 }
 
 /**
@@ -623,7 +631,7 @@ function isTestOfAnotherEndpoint(testResult: TestResult, current: ProxyState): b
 function isLeftToProxyChange(change: ReportedProxyChange | undefined, current: ProxyState): boolean {
     return change !== undefined &&
         !isStaleGeneration(change.startedGeneration, current) &&
-        change.routing !== splitRoutingIdentity(current);
+        !stateHoldsRouting(current, change.routing);
 }
 
 function stripGeneration(testResult: TestResult): ProxyTestResult {

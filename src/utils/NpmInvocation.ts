@@ -104,7 +104,8 @@ function findWindowsNpmScript(env: NodeJS.ProcessEnv): string | undefined {
     return findCommandOnPath('npm.cmd', true, env) || findCommandOnPath('npm', true, env);
 }
 
-function findNodeExecutable(npmDir: string, env: NodeJS.ProcessEnv): string | undefined {
+/** The `node` an npm-style `.cmd` wrapper in `npmDir` would run. */
+export function findNodeExecutable(npmDir: string, env: NodeJS.ProcessEnv): string | undefined {
     const sibling = path.join(npmDir, 'node.exe');
     if (fs.existsSync(sibling)) {
         return sibling;

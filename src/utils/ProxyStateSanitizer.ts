@@ -1,5 +1,6 @@
 import { ProxyState, ProxyTestResult } from '../core/types';
 import { InputSanitizer } from '../validation/InputSanitizer';
+import { buildProxyUrlWithCredentials, splitProxyUrl } from '../security/ProxyCredentialStore';
 import { ProxySecretRedactor } from '../security/ProxySecretRedactor';
 import { toPublicProxyHref } from './ProxyUrlIdentity';
 
@@ -82,6 +83,30 @@ const STATE_URL_FIELDS = [
 ] as const;
 
 type StateUrlField = typeof STATE_URL_FIELDS[number];
+
+/**
+ * `url` with the credentials `state` carries for the same address (#180).
+ *
+ * The OS reports a system proxy without credentials, while `getState()`
+ * returns every URL field with the ones SecretStorage holds for its address.
+ * The result has the form hydration gives, so it equals the hydrated field by
+ * text. A URL that has its own credentials, or whose address the state holds
+ * none for, comes back unchanged. The manual URL is asked first: it is the one
+ * the user enters, the other fields are copies.
+ */
+export function withStoredCredentials(url: string, state: Pick<ProxyState, StateUrlField>): string {
+    const publicUrl = toPublicProxyHref(url);
+    if (!publicUrl || hasProxyCredentials(url)) {
+        return url;
+    }
+
+    for (const stored of [state.manualProxyUrl, ...STATE_URL_FIELDS.map(field => state[field])]) {
+        if (stored && hasProxyCredentials(stored) && toPublicProxyHref(stored) === publicUrl) {
+            return buildProxyUrlWithCredentials(publicUrl, splitProxyUrl(stored).credentials!);
+        }
+    }
+    return url;
+}
 
 export function proxyUrlsHaveCredentials(state: Pick<ProxyState, StateUrlField>): boolean {
     return STATE_URL_FIELDS.some(field => {

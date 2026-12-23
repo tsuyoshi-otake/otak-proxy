@@ -1,7 +1,13 @@
 import * as vscode from 'vscode';
 import { ProxyConnectionTester } from '../monitoring/ProxyConnectionTester';
 import { Logger } from '../utils/Logger';
-import { assignDetectedProxyToState, clearDetectedSplitFields, splitApplyOptionsFromState, splitRoutingIdentity } from '../config/DetectedProxyValue';
+import {
+    assignDetectedProxyToState,
+    clearDetectedSplitFields,
+    splitApplyOptionsFromState,
+    splitRoutingIdentity,
+    withStoredDetectionCredentials
+} from '../config/DetectedProxyValue';
 import { isUnsupportedAutoConfig, type ProxyDetectionWithSource } from '../config/SystemProxyDetector';
 import { unsupportedAutoConfigKindLabel } from '../diagnostics/unsupportedAutoConfig';
 import { detectSystemProxySettingsWithSource, proxyEndpointVerdict, type ProxyEndpointVerdict } from '../utils/ProxyUtils';
@@ -135,8 +141,8 @@ export class SystemProxyUpdateService {
         detectedSource: AppliedProxySource | undefined,
         signal?: AbortSignal
     ): Promise<void> {
-        const previousProxy = state.autoProxyUrl;
-        const previousSplitRouting = splitRoutingIdentity(state);
+        const previous = { ...state };
+        const previousProxy = previous.autoProxyUrl;
         const wasAutoModeOff = state.autoModeOff === true;
         const previousKind = state.lastDetectionKind;
         const detectedProxy = detected.proxyUrl;
@@ -158,9 +164,12 @@ export class SystemProxyUpdateService {
             signal?.throwIfAborted();
         }
 
+        // The stored URLs carry the credentials of their addresses, the detected
+        // ones do not: that alone is no change (#180).
+        const comparable = withStoredDetectionCredentials(state, previous);
         if (
-            previousProxy === state.autoProxyUrl &&
-            previousSplitRouting === splitRoutingIdentity(state) &&
+            previousProxy === comparable.autoProxyUrl &&
+            splitRoutingIdentity(previous) === splitRoutingIdentity(comparable) &&
             !wasAutoModeOff &&
             !this.hasKnownConvergenceFailure(state, Boolean(state.autoProxyUrl)) &&
             !this.shouldEnsureDisabledProxy(state)
@@ -271,7 +280,10 @@ export class SystemProxyUpdateService {
         await clearPendingThenPublish(this.context, 'detection', state, pendingToken);
         const published = await this.context.proxyStateManager.getState();
         if (applied && !published.convergencePending && !published.lastError && !published.applyBlocked &&
-            sameLogicalIdentity(captureLogicalGeneration(state), captureLogicalGeneration(published))) {
+            sameLogicalIdentity(
+                captureLogicalGeneration(withStoredDetectionCredentials(state, published)),
+                captureLogicalGeneration(published)
+            )) {
             this.notifyAutoProxyChange(state, previousProxy);
         }
         this.context.updateStatusBar?.(published);

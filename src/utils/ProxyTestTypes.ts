@@ -63,8 +63,8 @@ export interface TestResult {
 export interface ReportedProxyChange {
     /** The generation the check started from: the fence proxyChanged applies. */
     startedGeneration: import('../core/LogicalGeneration').LogicalGeneration;
-    /** The detected per-scheme/bypass routing, as detectionSplitRoutingIdentity() spells it. */
-    routing: string;
+    /** The detected per-scheme/bypass routing, for stateHoldsRouting(). */
+    routing: import('../config/DetectedProxyValue').SplitRoutingFields;
 }
 
 /**

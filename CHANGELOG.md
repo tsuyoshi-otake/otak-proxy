@@ -1,5 +1,20 @@
 # Change Log
 
+## [3.2.28] - 2026-12-23
+
+### Added
+- When the proxy changes while Codex is running, otak-proxy now tells you that Codex still uses the old settings, which can leave it showing "Reconnecting". A button reloads the window for the Codex extension, or restarts the shared Codex background server in a new terminal. Nothing is restarted until you click. Set `otakProxy.notificationLevel` to `"off"` to turn the notices off (#181).
+- When the Claude Code extension does not use the proxy that otak-proxy applied, a notice now tells you. Its button copies the values to paste and opens Claude Code's `settings.json`; otak-proxy never writes that file. A proxy that you chose for Claude Code yourself is left alone (#183).
+
+### Changed
+- The proxy is now simply On or Off. What was called Auto is shown as On and works the same way: it follows the system proxy and uses your fallback URL when there is none. The status bar shows `Proxy: On (URL)`, or only `Proxy: On` when `otakProxy.showProxyUrl` is `false`; the tooltip tells you whether the address is the system proxy or your fallback. Saved settings do not change (#182).
+
+### Fixed
+- otak-proxy now applies a system proxy that needs the user name and password you saved for the same address. The system reports its proxy without them, so otak-proxy used to refuse the update and say that the credentials were unavailable on this machine, even though they were stored. Turning the proxy on also left that error on the status bar after a successful update (#180).
+
+### Documentation
+- Troubleshooting now explains what to do when Codex keeps showing "Reconnecting" after the proxy changes: a Codex process that is already running keeps its old proxy settings.
+
 ## [3.2.27] - 2026-12-16
 
 ### Documentation
