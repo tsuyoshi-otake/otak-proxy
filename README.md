@@ -368,6 +368,8 @@ code --install-extension odangoo.otak-proxy
 <details>
 <summary><strong>Build from source (VSIX)</strong></summary>
 
+Use Node.js 22.13+ on the 22.x line or Node.js 24+ to build the VSIX. Use npm 11.16 or later to apply the repository's three-day dependency cooldown locally.
+
 ```bash
 npm ci
 npm run package:vsix

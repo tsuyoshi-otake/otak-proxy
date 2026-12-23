@@ -95,6 +95,27 @@ suite('Release workflow policy', () => {
         return block;
     }
 
+    test('CI gates both test lanes on npm release age and a full High audit before install (#186)', () => {
+        const jobs = jobBlocks(read(path.join(workflowsDir, 'ci.yml')));
+        const policy = jobs.find(job => job.name === 'dependency-policy')?.body;
+        assert.ok(policy);
+        assert.match(policy, /^ +fetch-depth: 0$/m);
+        assert.ok(policy.includes('BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}'));
+        assert.match(policy, /^ +run: node scripts\/ci\/check-npm-release-age\.mjs$/m);
+        assert.match(policy, /^ +run: npm audit --audit-level=high$/m);
+        assert.doesNotMatch(policy, /continue-on-error|npm (?:ci|install)\b/);
+        const lanes = jobs.filter(job => job.body.includes('run: npm ci'));
+        assert.ok(lanes.length >= 2);
+        for (const lane of lanes) {
+            assert.match(lane.body, /^    needs: dependency-policy$/m);
+        }
+        const settings = stripFullLineComments(read(path.join(repoRoot, '.npmrc')));
+        const ageSettings = settings.split('\n').filter(line => /^\s*(?:min-release-age|before\s*=)/i.test(line));
+        assert.deepStrictEqual(ageSettings, ['min-release-age=3']);
+        const dependabot = read(path.join(repoRoot, '.github/dependabot.yml'));
+        assert.strictEqual(dependabot.match(/^ +default-days: 3\s*$/gm)?.length, 2);
+    });
+
     test('every job in every workflow has timeout-minutes', () => {
         for (const file of workflowFiles()) {
             const blocks = jobBlocks(read(file));

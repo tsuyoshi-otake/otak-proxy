@@ -16,8 +16,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  dependency-policy:
+    name: Check npm release age and advisories
+    if: github.repository == 'tsuyoshi-otake/otak-proxy'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # A push can contain multiple commits. Compare with the actual previous tip.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Check new npm versions before installing dependencies
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: node scripts/ci/check-npm-release-age.mjs
+
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+
   test:
     name: Lint, test and package
+    needs: dependency-policy
     if: github.repository == 'tsuyoshi-otake/otak-proxy'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -59,11 +86,6 @@ jobs:
           unzip -q ./*.vsix -d "$RUNNER_TEMP/vsix-unpacked"
           node scripts/check-invisible-unicode.mjs --dir "$RUNNER_TEMP/vsix-unpacked"
 
-      # Fails only on critical advisories but still prints the full report; the
-      # known high-severity findings are tracked as a follow-up, not fixed here.
-      - name: Audit dependencies
-        run: npm audit --audit-level=critical
-
   # The whole VS Code extension-host lane (#160). The unit lane drops every test
   # file that imports `vscode` and the smoke step runs only the @smoke tests, so
   # the regression tests for the Auto: OFF / manual-fallback decisions (#152,
@@ -71,6 +93,7 @@ jobs:
   # alongside the other one instead of extending its wall-clock time.
   extension-host-tests:
     name: Extension host tests
+    needs: dependency-policy
     if: github.repository == 'tsuyoshi-otake/otak-proxy'
     runs-on: ubuntu-latest
     timeout-minutes: 30
