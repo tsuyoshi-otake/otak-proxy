@@ -21,7 +21,7 @@ suite('SystemProxyDetector Property-Based Tests', () => {
         this.timeout(30000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 // Generate permutations of valid source names
                 fc.shuffledSubarray(['environment', 'vscode', 'platform'], { minLength: 1, maxLength: 3 }),
                 async (priorityOrder) => {
@@ -78,7 +78,7 @@ suite('SystemProxyDetector Property-Based Tests', () => {
         this.timeout(30000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 // Generate priority lists with some invalid sources mixed in
                 fc.tuple(
                     fc.array(fc.constantFrom('invalid_source_1', 'invalid_source_2'), { minLength: 0, maxLength: 2 }),
@@ -129,7 +129,7 @@ suite('SystemProxyDetector Property-Based Tests', () => {
         this.timeout(30000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 // Generate arrays of invalid source names
                 fc.array(
                     fc.constantFrom('invalid_source_1', 'invalid_source_2', 'unknown_src', 'bad_source'),
@@ -162,7 +162,7 @@ suite('SystemProxyDetector Property-Based Tests', () => {
         this.timeout(30000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.shuffledSubarray(['environment', 'vscode', 'platform'], { minLength: 1, maxLength: 3 }),
                 fc.shuffledSubarray(['environment', 'vscode', 'platform'], { minLength: 1, maxLength: 3 }),
                 async (initialPriority, newPriority) => {
@@ -198,7 +198,7 @@ suite('SystemProxyDetector Property-Based Tests', () => {
         this.timeout(60000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.shuffledSubarray(['environment', 'vscode', 'platform'], { minLength: 1, maxLength: 3 }),
                 fc.integer({ min: 2, max: 3 }), // Number of calls
                 async (priority, callCount) => {

@@ -56,28 +56,23 @@ async function replayCalibration(artifactPath) {
     throw new Error('Generator version mismatch; refusing an ambiguous replay');
   }
 
-  const fc = require('fast-check');
-  const { expectedActiveProxy } = require(path.join(repoRoot, 'out', 'test', 'assurance', 'oracle', 'DomainOracle.js'));
-  const knownBadInput = fc.integer({ min: 2, max: 100 }).map(size => ({
-    mode: 'auto',
-    autoModeOff: true,
-    autoProxyUrl: `safe://proxy/${'x'.repeat(size)}`
-  }));
-  const knownBadProperty = fc.property(knownBadInput, input => {
-    const knownBadActual = input.autoProxyUrl ?? '';
-    if (knownBadActual !== expectedActiveProxy(input).value) {
-      throw new Error('auto-off-must-not-yield-an-active-url');
-    }
-  });
-  const replay = fc.check(knownBadProperty, { seed: artifact.seed, path: artifact.path, numRuns: 1 });
-  if (!replay.failed) throw new Error('Saved calibration artifact did not reproduce its failure');
+  const { runAutoOffCalibration } = require(path.join(repoRoot, 'out', 'test', 'assurance', 'support', 'PbtRunner.js'));
+  const replay = await runAutoOffCalibration({ seed: artifact.seed, path: artifact.path, numRuns: 1 });
+  // The v4 ledger only recorded a generic error for this calibration.
+  const legacy = artifact.tool?.version === '4.x' && artifact.failure === 'property failed';
+  if (!legacy && replay.errorInstance.message !== artifact.failure) {
+    throw new Error('Replay produced a different failure');
+  }
   if (JSON.stringify(replay.counterexample) !== JSON.stringify(artifact.counterexample)) {
     throw new Error('Replay produced a different shrunk counterexample');
   }
   console.log(`Replayed ${artifact.propertyId}: ${artifactPath}`);
 }
 
-if (fixtureIndex !== -1) {
+// The npm script supplies --fixture all, even when the caller selects an artifact.
+if (artifactIndex !== -1 && args[artifactIndex + 1]) {
+  await replayCalibration(path.resolve(repoRoot, args[artifactIndex + 1]));
+} else if (artifactIndex === -1 && fixtureIndex !== -1) {
   const fixture = args[fixtureIndex + 1];
   if (fixture !== 'all') {
     console.error(`Unknown fixture set: ${fixture ?? '(missing)'}`);
@@ -86,8 +81,6 @@ if (fixtureIndex !== -1) {
   runPbtSuite();
   const calibration = await newestCalibrationArtifact();
   await replayCalibration(calibration.artifactPath);
-} else if (artifactIndex !== -1 && args[artifactIndex + 1]) {
-  await replayCalibration(path.resolve(repoRoot, args[artifactIndex + 1]));
 } else {
   console.error('Usage: run-pbt-replay.mjs --fixture all | --artifact <pbt-record.json>');
   process.exit(2);

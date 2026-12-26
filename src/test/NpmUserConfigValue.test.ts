@@ -53,11 +53,11 @@ suite('readTopLevelNpmrcString (#85)', () => {
         assert.strictEqual(read('proxy=http://a:b@proxy.example.com\n[proxy.sub]\nx=1\n'), null, 'dotted section replaces the value');
     });
 
-    test('property: reads back any credentialed proxy URL in the form npm writes it', function() {
+    test('property: reads back any credentialed proxy URL in the form npm writes it', async function() {
         // npm's ini writer does not escape backslashes, so values containing one
         // do not round-trip through npm itself; ${ is expanded by npm on load.
         const passwordChar = fc.constantFrom(...'abcXYZ019%;#="\' -_.~!*'.split(''));
-        fc.assert(
+        await fc.assert(
             fc.property(
                 fc.array(passwordChar, { minLength: 1, maxLength: 24 }).map(chars => chars.join('')),
                 fc.constantFrom('proxy', 'https-proxy'),

@@ -290,8 +290,8 @@ suite('ProxyUrlValidator Test Suite', () => {
          * For any proxy URL containing shell metacharacters (;, |, &, `, \n, \r, <, >, (, )),
          * the validation function should reject the URL and return an error message.
          */
-        test('Property 1: Shell metacharacter rejection', () => {
-            fc.assert(
+        test('Property 1: Shell metacharacter rejection', async () => {
+            await fc.assert(
                 fc.property(
                     urlWithShellMetacharactersGenerator(),
                     (url) => {
@@ -320,8 +320,8 @@ suite('ProxyUrlValidator Test Suite', () => {
          * hyphens, underscores, slashes, @ in credentials), the validation function should
          * accept the URL if it is otherwise well-formed.
          */
-        test('Property 2: Valid character acceptance', () => {
-            fc.assert(
+        test('Property 2: Valid character acceptance', async () => {
+            await fc.assert(
                 fc.property(
                     validProxyUrlGenerator(),
                     (url) => {
@@ -347,8 +347,8 @@ suite('ProxyUrlValidator Test Suite', () => {
          * For any proxy URL missing the http:// or https:// protocol prefix,
          * the validation function should reject the URL with a message requesting the protocol.
          */
-        test('Property 7: Protocol requirement', () => {
-            fc.assert(
+        test('Property 7: Protocol requirement', async () => {
+            await fc.assert(
                 fc.property(
                     urlWithoutProtocolGenerator(),
                     (url) => {
@@ -380,8 +380,8 @@ suite('ProxyUrlValidator Test Suite', () => {
          * For any proxy URL with a port number outside the range 1-65535,
          * the validation function should reject the URL with a message showing the valid range.
          */
-        test('Property 8: Port range validation', () => {
-            fc.assert(
+        test('Property 8: Port range validation', async () => {
+            await fc.assert(
                 fc.property(
                     fc.constantFrom('http', 'https'),
                     fc.stringMatching(/^[a-zA-Z0-9.-]+$/).filter(s => s.length >= 3 && s.length <= 50),
@@ -421,8 +421,8 @@ suite('ProxyUrlValidator Test Suite', () => {
          * the validation function should reject the URL with an
          * explanation of hostname requirements.
          */
-        test('Property 9: Hostname validation', () => {
-            fc.assert(
+        test('Property 9: Hostname validation', async () => {
+            await fc.assert(
                 fc.property(
                     fc.constantFrom('http', 'https'),
                     fc.string({ minLength: 1, maxLength: 20 }).filter(s => {
@@ -471,8 +471,8 @@ suite('ProxyUrlValidator Test Suite', () => {
          * For any proxy URL containing authentication credentials, the validator should verify
          * that the username and password contain only allowed characters and are properly formatted.
          */
-        test('Property 11: Encoded shell metacharacters in credentials are rejected', () => {
-            fc.assert(
+        test('Property 11: Encoded shell metacharacters in credentials are rejected', async () => {
+            await fc.assert(
                 fc.property(
                     fc.constantFrom('http', 'https'),
                     fc.stringMatching(/^[a-zA-Z0-9]{1,8}$/),

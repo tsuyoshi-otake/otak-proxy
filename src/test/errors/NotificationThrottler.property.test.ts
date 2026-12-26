@@ -37,7 +37,7 @@ suite('NotificationThrottler Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.string({ minLength: 1, maxLength: 100 }), // Message key
                 fc.integer({ min: 1000, max: 30000 }), // Throttle time in ms
                 fc.array(fc.integer({ min: 0, max: 5000 }), { minLength: 1, maxLength: 10 }), // Time intervals
@@ -94,7 +94,7 @@ suite('NotificationThrottler Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.string({ minLength: 1, maxLength: 50 }), { minLength: 2, maxLength: 10 }), // Multiple message keys
                 fc.integer({ min: 1000, max: 10000 }), // Throttle time
                 fc.integer({ min: 0, max: 5000 }), // Time to advance
@@ -148,7 +148,7 @@ suite('NotificationThrottler Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.string({ minLength: 1, maxLength: 50 }), { minLength: 1, maxLength: 10 }),
                 fc.integer({ min: 60000, max: 7200000 }), // Max age (1 minute to 2 hours)
                 fc.array(fc.integer({ min: 0, max: 3600000 }), { minLength: 1, maxLength: 5 }), // Time intervals
@@ -202,7 +202,7 @@ suite('NotificationThrottler Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.string({ minLength: 1, maxLength: 100 }), // Failure key
                 fc.integer({ min: 1, max: 20 }), // Number of consecutive failures
                 async (failureKey: string, numFailures: number) => {
@@ -233,7 +233,7 @@ suite('NotificationThrottler Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.string({ minLength: 1, maxLength: 50 }), { minLength: 2, maxLength: 5 }), // Multiple failure keys
                 fc.array(fc.integer({ min: 1, max: 10 }), { minLength: 2, maxLength: 5 }), // Failure counts per key
                 async (failureKeys: string[], failureCounts: number[]) => {
@@ -282,7 +282,7 @@ suite('NotificationThrottler Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.string({ minLength: 1, maxLength: 100 }), // Failure key
                 fc.integer({ min: 2, max: 10 }), // Failures before reset
                 fc.integer({ min: 1, max: 10 }), // Failures after reset

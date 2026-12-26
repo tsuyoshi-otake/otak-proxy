@@ -287,7 +287,7 @@ suite('StatusBarManager Fallback Display Tests', () => {
             const numRuns = getPropertyTestRuns();
 
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     // Generate random proxy state
                     fc.record({
                         mode: fc.constantFrom(ProxyMode.Off, ProxyMode.Manual, ProxyMode.Auto),
@@ -388,7 +388,7 @@ suite('StatusBarManager Fallback Display Tests', () => {
             const numRuns = getPropertyTestRuns();
 
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     fc.record({
                         mode: fc.constantFrom(ProxyMode.Off, ProxyMode.Manual, ProxyMode.Auto),
                         autoModeOff: fc.boolean(),
@@ -413,7 +413,7 @@ suite('StatusBarManager Fallback Display Tests', () => {
             const numRuns = getPropertyTestRuns();
 
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     fc.record({
                         mode: fc.constantFrom(ProxyMode.Off, ProxyMode.Manual, ProxyMode.Auto),
                         autoModeOff: fc.boolean(),
@@ -452,7 +452,7 @@ suite('StatusBarManager Fallback Display Tests', () => {
             const numRuns = getPropertyTestRuns();
 
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     fc.boolean(), // autoModeOff
                     async (autoModeOff) => {
                         const state: ProxyState = {

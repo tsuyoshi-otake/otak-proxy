@@ -92,7 +92,7 @@ suite('NpmConfigManager Property-Based Tests', () => {
         const configPath = userConfigPath;
 
         await fc.assert(
-            fc.asyncProperty(validProxyUrlWithoutCredentialsGenerator(), async (proxyUrl) => {
+            fc.property(validProxyUrlWithoutCredentialsGenerator(), async (proxyUrl) => {
                 const manager = new NpmConfigManager(configPath);
 
                 // Set the proxy
@@ -140,7 +140,7 @@ suite('NpmConfigManager Property-Based Tests', () => {
         const configPath = userConfigPath;
 
         await fc.assert(
-            fc.asyncProperty(validProxyUrlWithoutCredentialsGenerator(), async (proxyUrl) => {
+            fc.property(validProxyUrlWithoutCredentialsGenerator(), async (proxyUrl) => {
                 const manager = new NpmConfigManager(configPath);
                 
                 // Set the proxy

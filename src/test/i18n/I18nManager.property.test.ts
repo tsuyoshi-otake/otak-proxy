@@ -18,7 +18,7 @@ suite('I18nManager Property Tests', () => {
      * 
      * Validates: Requirements 1.4
      */
-    test('Property 1: Unsupported locales should fallback to English', () => {
+    test('Property 1: Unsupported locales should fallback to English', async () => {
         const supportedLocales = new Set([
             'en', 'ja', 'zh-cn', 'zh-tw', 'ko', 'vi',
             // G20 country languages
@@ -52,7 +52,7 @@ suite('I18nManager Property Tests', () => {
         const unsupportedLocaleArb = fc.string({ minLength: 1, maxLength: 10 })
             .filter(locale => !resolvesToSupported(locale));
 
-        fc.assert(
+        await fc.assert(
             fc.property(unsupportedLocaleArb, (locale) => {
                 // Initialize with unsupported locale
                 i18n.initialize(locale);
@@ -79,7 +79,7 @@ suite('I18nManager Property Tests', () => {
      * 
      * Validates: Requirements 2.3
      */
-    test('Property 3: Parameters should be substituted in translated messages', () => {
+    test('Property 3: Parameters should be substituted in translated messages', async () => {
         // Initialize with English
         i18n.initialize('en');
 
@@ -88,7 +88,7 @@ suite('I18nManager Property Tests', () => {
             .filter(key => /^[a-zA-Z0-9_]+$/.test(key)); // Valid parameter keys
         const paramValueArb = fc.string({ minLength: 0, maxLength: 100 });
 
-        fc.assert(
+        await fc.assert(
             fc.property(
                 paramKeyArb,
                 paramValueArb,
@@ -120,7 +120,7 @@ suite('I18nManager Property Tests', () => {
      * 
      * Validates: Requirements 2.4
      */
-    test('Property 4: Missing translations should fallback to English', () => {
+    test('Property 4: Missing translations should fallback to English', async () => {
         // Initialize with Japanese
         i18n.initialize('ja');
 
@@ -139,7 +139,7 @@ suite('I18nManager Property Tests', () => {
                 !key.startsWith('__')
             );
 
-        fc.assert(
+        await fc.assert(
             fc.property(nonExistentKeyArb, (key) => {
                 // Try to get translation for non-existent key
                 const result = i18n.t(key);

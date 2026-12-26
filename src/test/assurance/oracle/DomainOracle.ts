@@ -146,11 +146,13 @@ export function expectedSyncWinner(input: SyncInput): OracleDecision<SyncWinner>
         return decision('none', 'diagnosed', 'same-logical-write', ['DVA-3.4', 'DVA-8.5'], [], ['duplicate-apply']);
     }
 
-    if (input.remoteTimestamp > input.localTimestamp) {
+    // Compare logical revisions first (#17). A clock rollback cannot undo a newer write.
+    const order = (input.remoteVersion - input.localVersion) || (input.remoteTimestamp - input.localTimestamp);
+    if (order > 0) {
         return decision('remote', 'applied', 'remote-newer', ['DVA-2.4', 'DVA-8.5'], ['adopt-remote']);
     }
 
-    if (input.localTimestamp > input.remoteTimestamp) {
+    if (order < 0) {
         return decision('local', 'partial', 'stale-remote', ['DVA-2.4', 'DVA-8.5'], ['reassert-local'], ['adopt-stale-remote']);
     }
 

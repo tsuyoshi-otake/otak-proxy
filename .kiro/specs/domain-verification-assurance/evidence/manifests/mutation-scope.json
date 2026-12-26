@@ -109,9 +109,9 @@
     {
       "id": "MNT-LIFECYCLE-001",
       "source": "src/monitoring/ProxyMonitor.ts",
-      "from": "!this.isCurrentLifecycle(epoch)",
-      "to": "this.isCurrentLifecycle(epoch)",
-      "operator": "UnaryOperatorRemoval",
+      "from": "return this.lifecycleEpoch === epoch;",
+      "to": "return this.lifecycleEpoch >= epoch;",
+      "operator": "RelationalOperatorReplacement",
       "requirements": ["DVA-4.5", "DVA-9.3"],
       "tests": ["PBT-LIFECYCLE-001", "F-CANCEL-001"],
       "equivalence": null

@@ -159,7 +159,7 @@ suite('AutoProxyConnectionTest (#150)', () => {
 
     test('each wait stays within its base delay plus or minus the jitter', async () => {
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.double({ min: 0, max: 1, maxExcluded: true, noNaN: true }), { minLength: 3, maxLength: 3 }),
                 async randoms => {
                     attempts.resetHistory();

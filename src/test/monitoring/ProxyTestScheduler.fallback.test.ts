@@ -138,7 +138,7 @@ suite('ProxyTestScheduler Fallback Tests', () => {
             const numRuns = getPropertyTestRuns();
 
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     proxyUrlArb,
                     fc.boolean(), // success
                     async (proxyUrl, success) => {
@@ -177,7 +177,7 @@ suite('ProxyTestScheduler Fallback Tests', () => {
             const numRuns = getPropertyTestRuns();
 
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     fc.integer({ min: 30000, max: 600000 }), // Valid interval range
                     async (intervalMs) => {
                         const testScheduler = new ProxyTestScheduler(

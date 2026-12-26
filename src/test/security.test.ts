@@ -35,8 +35,8 @@ suite('Security Test Suite', () => {
          * Requirements: 1.1, 1.3, 1.4
          */
         
-        test('should reject URLs with random garbage', () => {
-            fc.assert(
+        test('should reject URLs with random garbage', async () => {
+            await fc.assert(
                 fc.property(
                     fc.string({ minLength: 1, maxLength: 100 }),
                     (garbage) => {
@@ -416,8 +416,8 @@ suite('Security Test Suite', () => {
             assert.ok(output.includes('****'), `Log output should include masked password: ${output}`);
         });
 
-        test('should mask credentials in property-based fuzzing', () => {
-            fc.assert(
+        test('should mask credentials in property-based fuzzing', async () => {
+            await fc.assert(
                 fc.property(
                     fc.constantFrom('http', 'https'),
                     fc.stringMatching(/^[a-zA-Z0-9_-]+$/).filter(s => s.length >= 3 && s.length <= 20),

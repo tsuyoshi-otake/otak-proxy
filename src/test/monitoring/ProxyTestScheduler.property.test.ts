@@ -43,8 +43,8 @@ suite('ProxyTestScheduler Property Tests', function() {
      * For any test interval value, it should be clamped to 30s-600s range.
      */
     suite('Property 9: Test interval range validation', () => {
-        test('interval should be clamped to valid range for any input', () => {
-            fc.assert(
+        test('interval should be clamped to valid range for any input', async () => {
+            await fc.assert(
                 fc.property(
                     // Generate any integer, including negative and very large
                     fc.integer({ min: -100000, max: 1000000 }),
@@ -63,8 +63,8 @@ suite('ProxyTestScheduler Property Tests', function() {
             );
         });
 
-        test('updateInterval should clamp to valid range', () => {
-            fc.assert(
+        test('updateInterval should clamp to valid range', async () => {
+            await fc.assert(
                 fc.property(
                     fc.integer({ min: -100000, max: 1000000 }),
                     (intervalMs) => {
@@ -83,8 +83,8 @@ suite('ProxyTestScheduler Property Tests', function() {
             );
         });
 
-        test('valid intervals should be preserved exactly', () => {
-            fc.assert(
+        test('valid intervals should be preserved exactly', async () => {
+            await fc.assert(
                 fc.property(
                     // Generate valid intervals
                     fc.integer({ min: getMinInterval(), max: getMaxInterval() }),
@@ -109,8 +109,8 @@ suite('ProxyTestScheduler Property Tests', function() {
      * When interval is updated, the new interval should take effect.
      */
     suite('Property 10: Timer update on config change', () => {
-        test('updateInterval should update the stored interval', () => {
-            fc.assert(
+        test('updateInterval should update the stored interval', async () => {
+            await fc.assert(
                 fc.property(
                     fc.integer({ min: getMinInterval(), max: getMaxInterval() }),
                     fc.integer({ min: getMinInterval(), max: getMaxInterval() }),
@@ -134,8 +134,8 @@ suite('ProxyTestScheduler Property Tests', function() {
      * Scheduler should maintain active state correctly.
      */
     suite('Property 5: Periodic test state updates', () => {
-        test('start/stop should toggle active state correctly', () => {
-            fc.assert(
+        test('start/stop should toggle active state correctly', async () => {
+            await fc.assert(
                 fc.property(
                     fc.integer({ min: 1, max: 10 }),
                     (cycles) => {
@@ -158,8 +158,8 @@ suite('ProxyTestScheduler Property Tests', function() {
             );
         });
 
-        test('getCurrentProxyUrl should track proxy URL correctly', () => {
-            fc.assert(
+        test('getCurrentProxyUrl should track proxy URL correctly', async () => {
+            await fc.assert(
                 fc.property(
                     fc.array(
                         fc.integer({ min: 1, max: 65535 }).map(port => `http://proxy-${port}:${port}`),
@@ -192,8 +192,8 @@ suite('ProxyTestScheduler Property Tests', function() {
      * Idempotency tests
      */
     suite('Idempotency', () => {
-        test('multiple stop calls should be safe', () => {
-            fc.assert(
+        test('multiple stop calls should be safe', async () => {
+            await fc.assert(
                 fc.property(
                     fc.integer({ min: 1, max: 10 }),
                     (stopCount) => {

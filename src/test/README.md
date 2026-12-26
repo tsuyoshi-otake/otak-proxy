@@ -18,7 +18,8 @@
     作成したプロファイルは、`vscode-test` の終了時に `.vscode-test.mjs` の
     同期の `exit` フックが削除する。
 - **純粋 Node ユニットテスト** (`scripts/run-unit-tests.mjs`)
-  - 上記いずれにも該当しないテストを Mocha 直叩きで実行。
+  - 上記いずれにも該当しないテストを Mocha 12 で実行。
+    `@vscode/test-cli` は自身が対応する Mocha 11 を別に使用する。
   - 必要なら `scripts/vscode-shim.cjs` が最小限の `vscode` モジュールを
     供給する。
   - `npm run test:unit:parallel` で並列実行。
@@ -69,15 +70,19 @@
 
 ## プロパティテストの書き方
 
+fast-check 5 の `fc.property` は同期・非同期の両方を扱う。
+どちらの場合も `fc.assert` と `fc.sample` は Promise を返すため、
+Mocha が結果を受け取るまで `async` テスト内で `await` する。
+
 ```typescript
 import * as fc from 'fast-check';
 import { validProxyUrlGenerator } from './generators';
 import { getPropertyTestRuns } from './helpers';
 
-test('Property N: short description', () => {
+test('Property N: short description', async () => {
     // Feature: <spec-name>, Property N: <name from design.md>
     // Validates: Requirements x.y
-    fc.assert(
+    await fc.assert(
         fc.property(validProxyUrlGenerator(), (url) => {
             const result = validator.validate(url);
             return result.isValid;

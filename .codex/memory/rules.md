@@ -1,5 +1,8 @@
 # 検証済みのプロジェクト規則
 
+- `[Mocha]` 直列実行では最初のテストより前に全ファイルが読み込まれる。共有の VS Code shim と require キャッシュを変更する場合、退避・変更は suiteSetup、復元は suiteTeardown で行う。#194 で UnadoptedProxyChange.flow と ProxyRuntimeDiagnostics.requiresAuth の2ファイルを両順序で実行し各15件成功。
+- `[fast-check]` 通常プロパティは実行ごとの onAllRunsComplete で記録し、既定の失敗通知を残す。意図した失敗として扱えるのは所定の例外・縮小反例・パスを確認した校正用の実行のみ。#194 の PbtRunner.test.ts で並行実行中の通常の失敗、旧記録の再現、失敗理由の不一致を検証。
+
 - `[npm/CI]` npm 11.16 の `min-release-age` は日単位。リポジトリでは `npm config get min-release-age` が `3` になることを確認する。別のクライアントが作ったロックファイルは、インストール前に `BASE_SHA` を比較元のコミットにして `node scripts/ci/check-npm-release-age.mjs` で検証する。境界、重複、取得失敗時の扱いは `npmReleaseAge.test.ts` にある（#186）。
 - `[npm/overrides]` npm 11.16 で通った一括の `glob` 上書きは、CI の npm 10.9.9 で `Missing: glob@10.5.0` になった。依存元ごとに上書きし、`@vscode/test-cli` 配下は対象のメジャー版に限定して `test-exclude` の別系統を保つ。両環境で同じロックファイルから `npm ci` と `npm ls --all` を実行し、インストール対象の版と integrity が一致することを確認した（#186）。
 

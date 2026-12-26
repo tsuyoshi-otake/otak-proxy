@@ -273,7 +273,7 @@ suite('ProxyMonitor Property-Based Tests', () => {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 2, max: 5 }), // Number of triggers (reduced range for faster tests)
                 async (triggerCount) => {
                     const debounceDelay = 500; // 500ms debounce for faster testing
@@ -339,7 +339,7 @@ suite('ProxyMonitor Property-Based Tests', () => {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 0, max: 3 }), // maxRetries value (reduced for faster tests)
                 async (maxRetries) => {
                     // Create a detector that always fails
@@ -422,7 +422,7 @@ suite('ProxyMonitor Property-Based Tests', () => {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 1, max: 2 }), // maxRetries value (reduced range for faster tests)
                 fc.integer({ min: 100, max: 200 }), // retryBackoffBase in ms (>=100ms for stability)
                 async (maxRetries, retryBackoffBaseMs) => {
@@ -534,7 +534,7 @@ suite('ProxyMonitor Property-Based Tests', () => {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 1, max: 3 }), // maxRetries value
                 fc.integer({ min: 1, max: 3 }), // number of failures before success
                 async (maxRetries, failuresBeforeSuccess) => {
@@ -735,7 +735,7 @@ suite('ProxyMonitor Property-Based Tests', () => {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 1, max: 3 }), // number of consecutive failures
                 async (failureCount) => {
                     // Create a detector that fails specified number of times
@@ -834,7 +834,7 @@ suite('ProxyMonitor Property-Based Tests', () => {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(
                     fc.constantFrom(
                         'http://proxy1.example.com:8080',
@@ -962,7 +962,7 @@ suite('ProxyMonitor Property-Based Tests', () => {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: -10000, max: 500000 }), // Any polling interval value including out of range
                 async (intervalMs) => {
                     const monitor = new ProxyMonitor(
@@ -1016,7 +1016,7 @@ suite('ProxyMonitor Property-Based Tests', () => {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 10000, max: 60000 }), // Initial polling interval
                 fc.integer({ min: 10000, max: 60000 }), // New polling interval
                 async (initialInterval, newInterval) => {
@@ -1081,7 +1081,7 @@ suite('ProxyMonitor Property-Based Tests', () => {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 1, max: 5 }), // Number of checks to trigger
                 fc.constantFrom('environment', 'vscode', 'platform'), // Detection source
                 async (checkCount, source) => {
@@ -1223,7 +1223,7 @@ suite('ProxyMonitor Connection Testing Property Tests', function() {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 1, max: 65535 }).map(port => `http://proxy-${port}.example.com:${port}`),
                 async (proxyUrl) => {
                     // Create a detector that returns the proxy URL
@@ -1317,7 +1317,7 @@ suite('ProxyMonitor Connection Testing Property Tests', function() {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 1, max: 65535 }).map(port => `http://proxy-old-${port}.example.com:${port}`),
                 fc.integer({ min: 1, max: 65535 }).map(port => `http://proxy-new-${port}.example.com:${port}`),
                 async (oldProxyUrl, newProxyUrl) => {
@@ -1443,7 +1443,7 @@ suite('ProxyMonitor Connection Testing Property Tests', function() {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 1, max: 5 }), // Number of checks
                 async (checkCount) => {
                     // Create a detector that always returns null

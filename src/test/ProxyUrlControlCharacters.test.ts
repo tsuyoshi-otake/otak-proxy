@@ -72,13 +72,13 @@ suite('Proxy URL control characters (#130)', () => {
         assert.strictEqual(result.normalizedUrl, PLAIN);
     });
 
-    test('an accepted URL holds no control character and is read with its credentials', () => {
+    test('an accepted URL holds no control character and is read with its credentials', async () => {
         const fragment = fc.constantFrom(
             'http://', 'HTTP://', 'https://', 'DOMAIN\\', 'alice', ':', 's3cret', '@', 'proxy', '.example.com',
             ':8080', '/', ' ', '\\', '%41', '[::1]',
             ...CONTROL_CODES.map(code => String.fromCharCode(code))
         );
-        fc.assert(
+        await fc.assert(
             fc.property(fc.array(fragment, { minLength: 1, maxLength: 9 }), parts => {
                 const url = parts.join('');
                 const result = validator.validate(url);

@@ -220,8 +220,8 @@ suite('InputSanitizer Test Suite', () => {
          * For any proxy URL containing a password, when logged or displayed in error messages,
          * the password portion should be replaced with asterisks or removed entirely.
          */
-        test('Property 4: Credential masking in logs', () => {
-            fc.assert(
+        test('Property 4: Credential masking in logs', async () => {
+            await fc.assert(
                 fc.property(
                     fc.constantFrom('http', 'https'),
                     // Generate valid username (alphanumeric, hyphens, underscores only, min length 3)
@@ -286,8 +286,8 @@ suite('InputSanitizer Test Suite', () => {
          * For any proxy URL containing a password, when displayed in the status bar or UI elements,
          * the password should be masked with asterisks.
          */
-        test('Property 5: Credential masking in UI', () => {
-            fc.assert(
+        test('Property 5: Credential masking in UI', async () => {
+            await fc.assert(
                 fc.property(
                     fc.constantFrom('http', 'https'),
                     // Generate valid username (alphanumeric, hyphens, underscores only, min length 3, must start with letter)
@@ -338,8 +338,8 @@ suite('InputSanitizer Test Suite', () => {
          * For any proxy URL with credentials, the stored configuration should preserve the complete URL
          * while all display operations should show the sanitized version.
          */
-        test('Property 6: Storage and display separation', () => {
-            fc.assert(
+        test('Property 6: Storage and display separation', async () => {
+            await fc.assert(
                 fc.property(
                     fc.constantFrom('http', 'https'),
                     // Generate valid username (alphanumeric, hyphens, underscores only, min length 3)

@@ -60,7 +60,7 @@ suite('ProxyStateManager Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 // Generate random ProxyState
                 fc.record({
                     mode: fc.constantFrom(ProxyMode.Off, ProxyMode.Manual, ProxyMode.Auto),
@@ -139,7 +139,7 @@ suite('ProxyStateManager Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 // Generate random old settings
                 fc.boolean(), // oldEnabled
                 fc.option(fc.webUrl(), { nil: '' }), // manualUrl
@@ -275,7 +275,7 @@ suite('ProxyStateManager Property Tests', () => {
             const numRuns = getPropertyTestRuns();
 
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     // Generate random autoModeOff state
                     fc.boolean(),
                     // Generate optional last system proxy URL
@@ -318,7 +318,7 @@ suite('ProxyStateManager Property Tests', () => {
             const numRuns = getPropertyTestRuns();
 
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     // Generate random proxy URL for testing
                     fc.option(proxyUrlArb, { nil: undefined }),
                     async (proxyUrl) => {
@@ -363,7 +363,7 @@ suite('ProxyStateManager Property Tests', () => {
             const numRuns = getPropertyTestRuns();
 
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     // Generate random sequence of state transitions
                     fc.array(
                         fc.record({

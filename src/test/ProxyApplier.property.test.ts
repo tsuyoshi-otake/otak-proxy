@@ -33,7 +33,7 @@ suite('ProxyApplier Property Tests', () => {
 
     test('Property 5: Proxy enablement follows validation -> application -> error aggregation sequence', async () => {
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.webUrl({ validSchemes: ['http', 'https'] }),
                 async (proxyUrl) => {
                     // Track the order of operations
@@ -131,7 +131,7 @@ suite('ProxyApplier Property Tests', () => {
      */
     test('Property 6: Proxy disablement calls unsetProxy on all ConfigManagers', async () => {
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.constant(null), // No input needed, just testing the behavior
                 async () => {
                     // Track which managers had unsetProxy called
@@ -205,7 +205,7 @@ suite('ProxyApplier Property Tests', () => {
      */
     test('Property 7: ConfigManager failures are aggregated', async () => {
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.integer({ min: 0, max: 7 }), // Bitmask for which managers fail
                 async (failureMask) => {
                     // Use a fixed valid proxy URL to avoid validation errors

@@ -78,7 +78,7 @@ suite('SharedStateFile Property-Based Tests', () => {
      */
     test('write then read preserves state', async () => {
         await fc.assert(
-            fc.asyncProperty(sharedStateArb, async (state) => {
+            fc.property(sharedStateArb, async (state) => {
                 // Create fresh instance for each test to avoid file conflicts
                 const localTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'otak-ssf-'));
                 const localStateFile = new SharedStateFile(localTestDir);
@@ -105,7 +105,7 @@ suite('SharedStateFile Property-Based Tests', () => {
      */
     test('multiple sequential writes maintain file integrity', async () => {
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(sharedStateArb, { minLength: 2, maxLength: 5 }),
                 async (states) => {
                     const localTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'otak-ssf-multi-'));
@@ -138,7 +138,7 @@ suite('SharedStateFile Property-Based Tests', () => {
      */
     test('proxy mode is always preserved through serialization', async () => {
         await fc.assert(
-            fc.asyncProperty(proxyModeArb, async (mode) => {
+            fc.property(proxyModeArb, async (mode) => {
                 const localTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'otak-ssf-mode-'));
                 const localStateFile = new SharedStateFile(localTestDir);
 
@@ -170,7 +170,7 @@ suite('SharedStateFile Property-Based Tests', () => {
         const urlArb = fc.webUrl().filter(url => url.length < 500); // Reasonable URL length
 
         await fc.assert(
-            fc.asyncProperty(urlArb, async (url) => {
+            fc.property(urlArb, async (url) => {
                 const localTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'otak-ssf-url-'));
                 const localStateFile = new SharedStateFile(localTestDir);
 
@@ -203,7 +203,7 @@ suite('SharedStateFile Property-Based Tests', () => {
      */
     test('test results are preserved through serialization', async () => {
         await fc.assert(
-            fc.asyncProperty(testResultArb, async (testResult) => {
+            fc.property(testResultArb, async (testResult) => {
                 const localTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'otak-ssf-test-'));
                 const localStateFile = new SharedStateFile(localTestDir);
 

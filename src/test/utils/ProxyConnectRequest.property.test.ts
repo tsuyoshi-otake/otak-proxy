@@ -16,8 +16,8 @@ suite('ProxyConnectRequest port properties', function() {
     const numRuns = getPropertyTestRuns();
     this.timeout(getPropertyTestTimeout(30000));
 
-    test('explicit proxy and target ports are preserved', () => {
-        fc.assert(
+    test('explicit proxy and target ports are preserved', async () => {
+        await fc.assert(
             fc.property(
                 fc.integer({ min: 1, max: 65535 }).filter(port => port !== 80 && port !== 443),
                 fc.integer({ min: 1, max: 65535 }).filter(port => port !== 80 && port !== 443),
@@ -36,8 +36,8 @@ suite('ProxyConnectRequest port properties', function() {
         );
     });
 
-    test('omitted or scheme-default ports restore http 80 and https 443', () => {
-        fc.assert(
+    test('omitted or scheme-default ports restore http 80 and https 443', async () => {
+        await fc.assert(
             fc.property(
                 fc.constantFrom('http:', 'https:'),
                 fc.constantFrom('http:', 'https:'),

@@ -84,12 +84,15 @@ export function applyStateFromSut(input: ApplyInput): string {
     );
 }
 
-export async function targetOutcomeFromSut(input: TargetInput): Promise<{ success: boolean; outcome: string }> {
+export async function targetOutcomeFromSut(
+    input: TargetInput,
+    residualKeys?: readonly string[]
+): Promise<{ success: boolean; outcome: string; residualKeys?: readonly string[] }> {
     const result = input.result === 'success'
         ? { success: true }
         : input.result === 'not-installed'
             ? { success: false, error: 'not installed', errorType: 'NOT_INSTALLED' }
-            : { success: false, error: 'configuration failed', errorType: 'CONFIG_ERROR' };
+            : { success: false, error: 'configuration failed', errorType: 'CONFIG_ERROR', residualKeys };
     const manager = {
         setProxy: async (): Promise<typeof result> => {
             if (input.result === 'thrown') {
@@ -114,7 +117,8 @@ export async function targetOutcomeFromSut(input: TargetInput): Promise<{ succes
     };
     const target: ProxyConfigTarget = { name: input.targetName, manager };
     const observed = await updateProxyConfigTargetDetailed(target, input.enabled, 'safe://proxy/a', new ErrorAggregator());
-    return { success: observed.success, outcome: observed.outcome };
+    const { errorType: _errorType, ...outcome } = observed;
+    return outcome;
 }
 
 function syncState(input: SyncInput, side: 'local' | 'remote'): SyncableState {

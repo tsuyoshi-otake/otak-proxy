@@ -19,7 +19,7 @@ suite('TestProxyCommand Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.webUrl(), { minLength: 1, maxLength: 10 }), // Generate 1-10 URLs
                 async (urls: string[]) => {
                     // Simulate progress message generation for each URL
@@ -81,7 +81,7 @@ suite('TestProxyCommand Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.webUrl(), { minLength: 1, maxLength: 10 }),
                 async (urls: string[]) => {
                     // Simulate progress percentage calculation
@@ -145,7 +145,7 @@ suite('TestProxyCommand Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.webUrl(), { minLength: 1, maxLength: 10 }),
                 async (urls: string[]) => {
                     // Generate progress messages
@@ -197,7 +197,7 @@ suite('TestProxyCommand Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.webUrl(),
                 async (url: string) => {
                     const message = `Testing 1/1: ${url}`;

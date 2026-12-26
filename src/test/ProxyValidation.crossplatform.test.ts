@@ -185,7 +185,7 @@ suite('Cross-Platform Property-Based Tests (Task 6.2)', () => {
         this.timeout(30000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 // Generate different priority combinations
                 fc.shuffledSubarray(['environment', 'vscode', 'platform'], { minLength: 1, maxLength: 3 }),
                 async (priority) => {
@@ -218,7 +218,7 @@ suite('Cross-Platform Property-Based Tests (Task 6.2)', () => {
         this.timeout(30000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.shuffledSubarray(['environment', 'vscode', 'platform'], { minLength: 1, maxLength: 3 }),
                 async (priority) => {
                     const detector = new SystemProxyDetector(priority);
@@ -252,7 +252,7 @@ suite('Cross-Platform Property-Based Tests (Task 6.2)', () => {
         const validSources: (DetectionSource | null)[] = ['environment', 'vscode', 'windows', 'macos', 'linux', null];
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.shuffledSubarray(['environment', 'vscode', 'platform'], { minLength: 1, maxLength: 3 }),
                 async (priority) => {
                     const detector = new SystemProxyDetector(priority);
@@ -275,7 +275,7 @@ suite('Cross-Platform Property-Based Tests (Task 6.2)', () => {
         this.timeout(60000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.shuffledSubarray(['environment', 'vscode', 'platform'], { minLength: 1, maxLength: 3 }),
                 fc.integer({ min: 2, max: 3 }),
                 async (priority, callCount) => {
@@ -309,7 +309,7 @@ suite('Cross-Platform Property-Based Tests (Task 6.2)', () => {
         this.timeout(30000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 // Generate valid-ish proxy URLs
                 fc.tuple(
                     fc.constantFrom('http', 'https'),
@@ -343,7 +343,7 @@ suite('Cross-Platform Property-Based Tests (Task 6.2)', () => {
         this.timeout(30000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 // Generate invalid source names
                 fc.array(
                     fc.constantFrom('invalid1', 'invalid2', 'unknown', 'bad_source', 'xyz'),
@@ -373,7 +373,7 @@ suite('Cross-Platform Property-Based Tests (Task 6.2)', () => {
         this.timeout(30000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.shuffledSubarray(['environment', 'vscode', 'platform'], { minLength: 1, maxLength: 3 }),
                 fc.shuffledSubarray(['environment', 'vscode', 'platform'], { minLength: 1, maxLength: 3 }),
                 async (initial, updated) => {

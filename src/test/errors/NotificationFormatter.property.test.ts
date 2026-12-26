@@ -19,7 +19,7 @@ suite('NotificationFormatter Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.string({ minLength: 0, maxLength: 1000 }), // Generate messages of various lengths
                 async (message: string) => {
                     const result = NotificationFormatter.summarize(message);
@@ -59,7 +59,7 @@ suite('NotificationFormatter Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.string({ minLength: 0, maxLength: 500 }),
                 fc.integer({ min: 10, max: 300 }), // Custom max length
                 async (message: string, maxLength: number) => {
@@ -103,7 +103,7 @@ suite('NotificationFormatter Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.string({ minLength: 5, maxLength: 100 }), { minLength: 0, maxLength: 20 }),
                 async (suggestions: string[]) => {
                     const result = NotificationFormatter.summarizeSuggestions(suggestions);
@@ -144,7 +144,7 @@ suite('NotificationFormatter Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.string({ minLength: 5, maxLength: 100 }), { minLength: 0, maxLength: 20 }),
                 fc.integer({ min: 1, max: 10 }), // Custom max count
                 async (suggestions: string[], maxCount: number) => {
@@ -189,7 +189,7 @@ suite('NotificationFormatter Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.webUrl(), { minLength: 0, maxLength: 20 }),
                 async (urls: string[]) => {
                     const result = NotificationFormatter.summarizeUrls(urls);
@@ -256,7 +256,7 @@ suite('NotificationFormatter Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.webUrl(), { minLength: 0, maxLength: 20 }),
                 fc.integer({ min: 1, max: 5 }), // Custom max count
                 async (urls: string[], maxCount: number) => {
