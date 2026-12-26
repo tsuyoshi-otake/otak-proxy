@@ -1,5 +1,17 @@
 # Change Log
 
+## [3.2.29] - 2026-12-26
+
+### Added
+- On Windows, otak-proxy now checks the machine's static WinHTTP proxy when WinINet has no active proxy, PAC URL or WPAD setting. Diagnostics flag conflicting settings, failed reads and a WinHTTP proxy that remains configured while otak-proxy is off. Switching On or Off leaves Windows settings untouched (#192).
+
+### Fixed
+- Windows detection keeps your previous settings when only HTTP or only HTTPS has a proxy. It also recognizes passwords containing an equals sign (#193).
+- Diagnostics remove credentials from proxy addresses without a URL scheme. Usernames that match diagnostic codes no longer change how problems are reported or repaired (#193).
+- Updating or clearing a manual proxy no longer brings back an old password after a reload. A failed credential update is reported immediately (#193).
+- Switching Off preserves a Git proxy you edited to remove credentials. It can also clear an HTTPS proxy left behind by a partial npm configuration change (#193).
+- Disabling sync during startup stops pending work from applying an outdated configuration. Each apply now has at most one automatic retry, even when a timeout is followed by a settings mismatch (#193).
+
 ## [3.2.28] - 2026-12-23
 
 ### Added
