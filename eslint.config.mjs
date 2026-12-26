@@ -41,4 +41,14 @@ export default [{
         // Invisible code points can hide a payload from review (GlassWorm, Trojan Source).
         "otak/no-invisible-unicode": "error",
     },
+}, {
+    files: ["src/test/**/*.ts"],
+    rules: {
+        // A bare assertion used to work with synchronous fast-check 4 properties.
+        // In v5 Mocha can finish the test before the rejected promise is observed.
+        "no-restricted-syntax": ["error", {
+            selector: "ExpressionStatement > CallExpression[callee.object.name='fc'][callee.property.name=/^(assert|sample)$/]",
+            message: "Await or return the fast-check promise so Mocha observes the result.",
+        }],
+    },
 }];

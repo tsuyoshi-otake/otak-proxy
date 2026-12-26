@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import * as fc from 'fast-check';
 
 export interface PbtRunRecord {
     schemaVersion: 1;
@@ -23,16 +25,8 @@ export interface PbtRunRecord {
     redaction: 'safe-token-v1';
 }
 
-interface FastCheckResultLike {
-    failed?: boolean;
-    seed?: number;
-    counterexamplePath?: string | null;
-    counterexample?: unknown;
-    numRuns?: number;
-    numSkips?: number;
-    numShrinks?: number;
-    error?: unknown;
-}
+type FastCheckResult = Pick<fc.RunDetailsCommon<unknown>,
+    'failed' | 'seed' | 'counterexamplePath' | 'counterexample' | 'numRuns' | 'numSkips' | 'numShrinks' | 'errorInstance'>;
 
 let sequence = 0;
 
@@ -49,8 +43,15 @@ export function nextRunId(propertyId: string): string {
 
 function redactString(value: string): string {
     return value
-        .replace(/(https?:\/\/)[^\s/@:]+:[^\s/@]+@/giu, '$1[REDACTED]@')
+        .replace(/(https?:\/\/)[^\s/]+@/giu, '$1[REDACTED]@')
+        .replace(/\b((?:proxy-)?authorization:\s*)[^\r\n]+/giu, '$1[REDACTED]')
         .replace(/((?:token|password|secret|credential)[^=:\s]{0,32}[=:]\s*)[^\s,;]+/giu, '$1[REDACTED]');
+}
+
+// Do not persist stacks, nested causes or arbitrary thrown objects.
+function failureMessage(error: unknown): string {
+    const message = error instanceof Error ? error.message : error;
+    return typeof message === 'string' && message ? redactString(message) : 'property failed';
 }
 
 export function redactForEvidence(value: unknown, key = ''): unknown {
@@ -80,29 +81,29 @@ function sourceFingerprint(): PbtRunRecord['source'] {
 
 export function recordFromFastCheck(
     propertyId: string,
-    result: FastCheckResultLike,
+    result: FastCheckResult,
     generatorVersion: string,
     requirements: readonly string[],
     status: PbtRunRecord['status'] = result.failed ? 'failed' : 'passed'
 ): PbtRunRecord {
-    const failed = Boolean(result.failed);
+    const failed = result.failed;
     const counterexample = failed ? redactForEvidence(result.counterexample) : null;
     return {
         schemaVersion: 1,
         runId: nextRunId(propertyId),
         propertyId,
         status,
-        seed: Number(result.seed ?? 0),
-        path: failed && result.counterexamplePath ? String(result.counterexamplePath) : null,
-        numRuns: Number(result.numRuns ?? 0),
-        numSkips: Number(result.numSkips ?? 0),
-        numShrinks: Number(result.numShrinks ?? 0),
+        seed: result.seed,
+        path: result.counterexamplePath,
+        numRuns: result.numRuns,
+        numSkips: result.numSkips,
+        numShrinks: result.numShrinks,
         generatorVersion,
         counterexample,
-        counterexamplePath: failed && result.counterexamplePath ? String(result.counterexamplePath) : null,
-        failure: failed ? redactString(String(result.error ?? 'property failed')) : null,
+        counterexamplePath: result.counterexamplePath,
+        failure: failed ? failureMessage(result.errorInstance) : null,
         requirements,
-        tool: { name: 'fast-check', version: '4.x' },
+        tool: { name: 'fast-check', version: fc.__version },
         source: sourceFingerprint(),
         redaction: 'safe-token-v1'
     };
@@ -113,7 +114,9 @@ export async function writePbtRecord(record: PbtRunRecord, evidenceRoot = getAss
     await fs.mkdir(directory, { recursive: true });
     const outputPath = path.join(directory, `${record.runId}.json`);
     const temporaryPath = `${outputPath}.${process.pid}.${randomUUID()}.tmp`;
-    const serialized = `${JSON.stringify(redactForEvidence(record), null, 2)}\n`;
+    const redactor = path.resolve(__dirname, '../../../../scripts/assurance/redact-host-identity.mjs');
+    const { redactHostIdentity } = await import(pathToFileURL(redactor).href);
+    const serialized = redactHostIdentity(`${JSON.stringify(redactForEvidence(record), null, 2)}\n`);
     await fs.writeFile(temporaryPath, serialized, 'utf8');
     await fs.rename(temporaryPath, outputPath);
     return outputPath;

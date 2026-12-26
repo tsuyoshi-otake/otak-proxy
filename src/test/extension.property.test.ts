@@ -66,7 +66,7 @@ suite('Extension Integration Property-Based Tests', () => {
 
         // Use URL without credentials because npm 11.x masks credentials in config list
         await fc.assert(
-            fc.asyncProperty(validProxyUrlWithoutCredentialsGenerator(), async (proxyUrl) => {
+            fc.property(validProxyUrlWithoutCredentialsGenerator(), async (proxyUrl) => {
                 const gitManager = new GitConfigManager();
                 const vscodeManager = new VscodeConfigManager();
 
@@ -135,7 +135,7 @@ suite('Extension Integration Property-Based Tests', () => {
 
         // Use URL without credentials because npm 11.x masks credentials in config list
         await fc.assert(
-            fc.asyncProperty(validProxyUrlWithoutCredentialsGenerator(), async (proxyUrl) => {
+            fc.property(validProxyUrlWithoutCredentialsGenerator(), async (proxyUrl) => {
                 const gitManager = new GitConfigManager();
                 const vscodeManager = new VscodeConfigManager();
 
@@ -190,7 +190,7 @@ suite('Extension Integration Property-Based Tests', () => {
         this.timeout(getPropertyTestTimeout(10000));
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.boolean(), // git unset success
                 fc.boolean(), // vscode unset success
                 fc.boolean(), // npm unset success
@@ -268,7 +268,7 @@ suite('Extension Integration Property-Based Tests', () => {
 
         // Use URL without credentials because npm 11.x masks credentials in config list
         await fc.assert(
-            fc.asyncProperty(validProxyUrlWithoutCredentialsGenerator(), async (proxyUrl) => {
+            fc.property(validProxyUrlWithoutCredentialsGenerator(), async (proxyUrl) => {
                 // Isolate npm config from the developer's global environment to avoid side effects/flakiness.
                 const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'otak-proxy-ext-prop-npm-'));
                 const userConfigPath = path.join(testDir, '.npmrc');
@@ -353,7 +353,7 @@ suite('Extension Integration Property-Based Tests', () => {
         this.timeout(10000);
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.array(fc.tuple(
                     fc.constantFrom('Git configuration', 'VSCode configuration', 'npm configuration'),
                     fc.string({ minLength: 5, maxLength: 50 })
@@ -447,7 +447,7 @@ suite('Extension Integration Property-Based Tests', () => {
 
         // Test with shell metacharacters
         await fc.assert(
-            fc.asyncProperty(urlWithShellMetacharactersGenerator(), async (invalidUrl) => {
+            fc.property(urlWithShellMetacharactersGenerator(), async (invalidUrl) => {
                 const result = validator.validate(invalidUrl);
 
                 // Should be invalid
@@ -461,7 +461,7 @@ suite('Extension Integration Property-Based Tests', () => {
 
         // Test with invalid ports
         await fc.assert(
-            fc.asyncProperty(urlWithInvalidPortGenerator(), async (invalidUrl) => {
+            fc.property(urlWithInvalidPortGenerator(), async (invalidUrl) => {
                 const result = validator.validate(invalidUrl);
 
                 // Should be invalid (either for port or for invalid format)
@@ -497,7 +497,7 @@ suite('Extension Integration Property-Based Tests', () => {
         const sanitizer = new InputSanitizer();
 
         await fc.assert(
-            fc.asyncProperty(urlWithCredentialsGenerator(), async (urlWithCreds) => {
+            fc.property(urlWithCredentialsGenerator(), async (urlWithCreds) => {
                 // Parse URL to get the password
                 try {
                     const parsed = new URL(urlWithCreds);

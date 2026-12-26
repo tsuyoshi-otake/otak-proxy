@@ -8,7 +8,7 @@ VSCode Extension API を使用したデスクトップ拡張機能。
 
 ## コア技術
 
-- **言語**: TypeScript 5.x
+- **言語**: TypeScript 5.9（Node20 モジュール解決、出力は CommonJS / ES2022）
 - **フレームワーク**: VSCode Extension API
 - **ランタイム**: Node.js (VSCode 組み込み)
 - **対象環境**: VSCode 1.9.0+
@@ -16,8 +16,8 @@ VSCode Extension API を使用したデスクトップ拡張機能。
 ## 主要ライブラリ
 
 開発依存のみ(本番依存なし):
-- **テスト**: Mocha, @vscode/test-electron, Sinon
-- **プロパティベーステスト**: fast-check
+- **テスト**: Mocha 12（Node 単体）、@vscode/test-cli の Mocha 11（拡張ホスト）、@vscode/test-electron、Sinon
+- **プロパティベーステスト**: fast-check 5（同期の述語でも検査結果を await する）
 - **静的解析**: ESLint, typescript-eslint
 
 ## 開発標準

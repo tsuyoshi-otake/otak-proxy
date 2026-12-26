@@ -47,7 +47,7 @@ suite('ProxyConnectionTester Property Tests', function() {
     suite('Property 2: Test success enables proxy', () => {
         test('testProxyAuto returns correct structure for any valid proxy URL', async () => {
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     validProxyUrlGenerator(),
                     async (proxyUrl) => {
                         const result = await tester.testProxyAuto(proxyUrl);
@@ -77,7 +77,7 @@ suite('ProxyConnectionTester Property Tests', function() {
 
         test('test result is cached correctly for any proxy URL', async () => {
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     validProxyUrlGenerator(),
                     async (proxyUrl) => {
                         // Run test
@@ -107,7 +107,7 @@ suite('ProxyConnectionTester Property Tests', function() {
     suite('Property 3: Test failure disables proxy', () => {
         test('invalid proxy URLs should fail with errors', async () => {
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     // Generate invalid proxy URLs (random strings that won't connect)
                     fc.tuple(
                         fc.string({ minLength: 3, maxLength: 10 }).filter(s => /^[a-z]+$/.test(s)),
@@ -129,7 +129,7 @@ suite('ProxyConnectionTester Property Tests', function() {
 
         test('failed tests should still be cached', async () => {
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     fc.integer({ min: 10000, max: 65535 }),
                     async (port) => {
                         const proxyUrl = `http://definitely-invalid-proxy:${port}`;
@@ -159,7 +159,7 @@ suite('ProxyConnectionTester Property Tests', function() {
     suite('Property 7: Notification throttling', () => {
         test('auto tests should not show user notifications directly', async () => {
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     validProxyUrlGenerator(),
                     async (proxyUrl) => {
                         // Reset call counts
@@ -182,7 +182,7 @@ suite('ProxyConnectionTester Property Tests', function() {
 
         test('manual tests show notifications appropriately', async () => {
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     fc.integer({ min: 10000, max: 65535 }),
                     async (port) => {
                         // Reset call counts
@@ -210,7 +210,7 @@ suite('ProxyConnectionTester Property Tests', function() {
     suite('Test progress flag', () => {
         test('isTestInProgress should be false after completion for any proxy', async () => {
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     validProxyUrlGenerator(),
                     async (proxyUrl) => {
                         await tester.testProxyAuto(proxyUrl);

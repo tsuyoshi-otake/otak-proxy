@@ -31,9 +31,9 @@ function extractPassword(url: string): string | null {
 
 suite('Property-Based Testing Infrastructure', () => {
     
-    test('Infrastructure: fast-check is working', () => {
+    test('Infrastructure: fast-check is working', async () => {
         // Simple property test to verify fast-check is installed and working
-        fc.assert(
+        await fc.assert(
             fc.property(fc.integer(), (n) => {
                 return n + 0 === n;
             }),
@@ -41,8 +41,8 @@ suite('Property-Based Testing Infrastructure', () => {
         );
     });
 
-    test('Infrastructure: Valid URL generator produces URLs with protocols', () => {
-        fc.assert(
+    test('Infrastructure: Valid URL generator produces URLs with protocols', async () => {
+        await fc.assert(
             fc.property(validProxyUrlGenerator(), (url) => {
                 return hasValidProtocol(url);
             }),
@@ -50,8 +50,8 @@ suite('Property-Based Testing Infrastructure', () => {
         );
     });
 
-    test('Infrastructure: Shell metacharacter generator produces dangerous URLs', () => {
-        fc.assert(
+    test('Infrastructure: Shell metacharacter generator produces dangerous URLs', async () => {
+        await fc.assert(
             fc.property(urlWithShellMetacharactersGenerator(), (url) => {
                 return containsShellMetacharacters(url);
             }),
@@ -59,8 +59,8 @@ suite('Property-Based Testing Infrastructure', () => {
         );
     });
 
-    test('Infrastructure: Credential generator produces URLs with passwords', () => {
-        fc.assert(
+    test('Infrastructure: Credential generator produces URLs with passwords', async () => {
+        await fc.assert(
             fc.property(urlWithCredentialsGenerator(), (url) => {
                 const password = extractPassword(url);
                 return password !== null && password.length > 0;
@@ -69,10 +69,10 @@ suite('Property-Based Testing Infrastructure', () => {
         );
     });
 
-    test('Infrastructure: Property tests run minimum 100 iterations', () => {
+    test('Infrastructure: Property tests run minimum 100 iterations', async () => {
         let runCount = 0;
         
-        fc.assert(
+        await fc.assert(
             fc.property(fc.integer(), (_n) => {
                 runCount++;
                 return true;

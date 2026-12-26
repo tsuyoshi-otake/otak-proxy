@@ -45,8 +45,8 @@ suite('ConflictResolver Property-Based Tests', () => {
      * Property: Resolution is always deterministic
      * Same inputs always produce the same output
      */
-    test('resolution is deterministic - same inputs produce same output', () => {
-        fc.assert(
+    test('resolution is deterministic - same inputs produce same output', async () => {
+        await fc.assert(
             fc.property(syncableStateArb, syncableStateArb, (local, remote) => {
                 const result1 = resolver.resolve(local, remote);
                 const result2 = resolver.resolve(local, remote);
@@ -62,8 +62,8 @@ suite('ConflictResolver Property-Based Tests', () => {
      * Property: Resolution always produces a winner
      * For any two states, one will always be chosen as the winner
      */
-    test('resolution always produces a winner', () => {
-        fc.assert(
+    test('resolution always produces a winner', async () => {
+        await fc.assert(
             fc.property(syncableStateArb, syncableStateArb, (local, remote) => {
                 const result = resolver.resolve(local, remote);
 
@@ -84,8 +84,8 @@ suite('ConflictResolver Property-Based Tests', () => {
     /**
      * Property: Newer timestamp wins (when both are valid)
      */
-    test('newer timestamp always wins when both timestamps are valid', () => {
-        fc.assert(
+    test('newer timestamp always wins when both timestamps are valid', async () => {
+        await fc.assert(
             fc.property(
                 proxyStateArb,
                 proxyStateArb,
@@ -120,8 +120,8 @@ suite('ConflictResolver Property-Based Tests', () => {
     /**
      * Property: Equal timestamps result in remote winning
      */
-    test('equal timestamps always result in remote winning', () => {
-        fc.assert(
+    test('equal timestamps always result in remote winning', async () => {
+        await fc.assert(
             fc.property(
                 proxyStateArb,
                 proxyStateArb,
@@ -152,8 +152,8 @@ suite('ConflictResolver Property-Based Tests', () => {
     /**
      * Property: Resolved state matches winner's state
      */
-    test('resolved state matches the winning state', () => {
-        fc.assert(
+    test('resolved state matches the winning state', async () => {
+        await fc.assert(
             fc.property(syncableStateArb, syncableStateArb, (local, remote) => {
                 const result = resolver.resolve(local, remote);
 
@@ -167,8 +167,8 @@ suite('ConflictResolver Property-Based Tests', () => {
     /**
      * Property: Same instance updates don't report conflict
      */
-    test('same instance updates have null conflict details', () => {
-        fc.assert(
+    test('same instance updates have null conflict details', async () => {
+        await fc.assert(
             fc.property(
                 proxyStateArb,
                 proxyStateArb,
@@ -205,8 +205,8 @@ suite('ConflictResolver Property-Based Tests', () => {
     /**
      * Property: Different instances only report conflict details for real conflicts
      */
-    test('different instances normal updates have null conflict details', () => {
-        fc.assert(
+    test('different instances normal updates have null conflict details', async () => {
+        await fc.assert(
             fc.property(
                 proxyStateArb,
                 proxyStateArb,
@@ -239,8 +239,8 @@ suite('ConflictResolver Property-Based Tests', () => {
         );
     });
 
-    test('different instances out-of-order writes have conflict details', () => {
-        fc.assert(
+    test('different instances out-of-order writes have conflict details', async () => {
+        await fc.assert(
             fc.property(
                 proxyStateArb,
                 proxyStateArb,
@@ -270,8 +270,8 @@ suite('ConflictResolver Property-Based Tests', () => {
         );
     });
 
-    test('different instances simultaneous timestamps have conflict details', () => {
-        fc.assert(
+    test('different instances simultaneous timestamps have conflict details', async () => {
+        await fc.assert(
             fc.property(
                 proxyStateArb,
                 proxyStateArb,

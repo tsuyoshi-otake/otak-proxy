@@ -399,7 +399,7 @@ suite('ProxyChangeLogger Test Suite', () => {
             this.timeout(10000);
 
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     urlWithCredentialsGenerator(),
                     fc.constantFrom('polling', 'focus', 'config', 'network'),
                     async (urlWithCreds, trigger) => {

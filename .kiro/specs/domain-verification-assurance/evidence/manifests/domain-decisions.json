@@ -61,7 +61,7 @@
         "src/sync/SyncReconciler.ts#reconcileSharedState"
       ],
       "requirements": ["DVA-2.4", "DVA-3.4", "DVA-4.1", "DVA-5.7", "DVA-8.5"],
-      "oracleCases": ["ORC-SYNC-001", "ORC-SYNC-002", "ORC-SYNC-003", "ORC-SYNC-004", "ORC-SYNC-005", "ORC-SYNC-006", "ORC-SYNC-007"],
+      "oracleCases": ["ORC-SYNC-001", "ORC-SYNC-002", "ORC-SYNC-003", "ORC-SYNC-004", "ORC-SYNC-005", "ORC-SYNC-006", "ORC-SYNC-007", "ORC-SYNC-008", "ORC-SYNC-009"],
       "properties": ["PBT-SYNC-001"],
       "boundaries": ["BND-SHARED-FS", "BND-REGISTRY", "BND-TIMER"]
     },

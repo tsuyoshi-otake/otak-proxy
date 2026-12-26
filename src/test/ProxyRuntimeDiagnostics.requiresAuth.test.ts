@@ -7,7 +7,7 @@
  * dropping the expected URL. Unit lane: the vscode module is the repo shim.
  * The shim lacks the members diagnostics reads (UIKind/ExtensionKind drive the
  * execution context, window.terminals feeds the terminal observation, and the
- * http configuration needs `inspect`), so it is patched below before the
+ * http configuration needs `inspect`), so suiteSetup patches it before the
  * production modules are required; `__importStar` binds top-level keys once at
  * require time, so any module that may already be cached from an earlier file
  * in this worker is dropped and re-required against the patched shim.
@@ -39,49 +39,14 @@ type VscodeStub = {
 const vscode = (Module as unknown as { _load(request: string, parent: unknown): unknown })
     ._load('vscode', module) as VscodeStub;
 
-// Record every shim member this file touches before mutating it; a --parallel
-// worker reuses the shim singleton for the files that run after this one.
+let Diagnostics: typeof ProxyRuntimeDiagnostics;
 const changedShimMembers: Array<{
     target: Record<string, unknown>;
     key: string;
     existed: boolean;
     value: unknown;
 }> = [];
-const rememberShimMember = (target: object, key: string): void => {
-    const record = target as Record<string, unknown>;
-    changedShimMembers.push({ target: record, key, existed: key in record, value: record[key] });
-};
-rememberShimMember(vscode, 'UIKind');
-rememberShimMember(vscode, 'ExtensionKind');
-rememberShimMember(vscode.env, 'uiKind');
-rememberShimMember(vscode.env, 'remoteName');
-rememberShimMember(vscode.window, 'terminals');
-rememberShimMember(vscode.workspace, 'isTrusted');
-rememberShimMember(vscode.workspace, 'getConfiguration');
-
-vscode.UIKind = { Desktop: 1, Web: 2 };
-vscode.ExtensionKind = { UI: 1, Workspace: 2 };
-vscode.env.uiKind = vscode.UIKind.Desktop;
-vscode.env.remoteName = undefined;
-vscode.window.terminals = [];
-vscode.workspace.isTrusted = true;
-vscode.workspace.getConfiguration = () => ({
-    get: (_key: string, defaultValue?: unknown) => defaultValue,
-    inspect: () => undefined,
-    update: async () => undefined
-});
-
 const droppedCacheEntries: Array<{ resolved: string; previous: NodeModule | undefined }> = [];
-for (const specifier of [
-    '../diagnostics/ExecutionContextDetector',
-    '../diagnostics/ProxyRuntimeDiagnostics'
-]) {
-    const resolved = require.resolve(specifier);
-    droppedCacheEntries.push({ resolved, previous: require.cache[resolved] });
-    delete require.cache[resolved];
-}
-const { ProxyRuntimeDiagnostics: Diagnostics } =
-    require('../diagnostics/ProxyRuntimeDiagnostics') as { ProxyRuntimeDiagnostics: typeof ProxyRuntimeDiagnostics };
 
 const SYSTEM_PROXY_URL = 'http://sysproxy.corp:3128';
 const STALE_GIT_PROXY_URL = 'http://stale.corp:9999';
@@ -136,6 +101,45 @@ function appliedAutoState(overrides: Partial<ProxyState>): ProxyState {
 }
 
 suite('Diagnostics credential check agrees with the apply gate (#139)', () => {
+    // Serial Mocha loads every test module before running the first suite.
+    // Patching during import would turn on connection tests in unrelated suites (#194).
+    suiteSetup(() => {
+        const rememberShimMember = (target: object, key: string): void => {
+            const record = target as Record<string, unknown>;
+            changedShimMembers.push({ target: record, key, existed: key in record, value: record[key] });
+        };
+        rememberShimMember(vscode, 'UIKind');
+        rememberShimMember(vscode, 'ExtensionKind');
+        rememberShimMember(vscode.env, 'uiKind');
+        rememberShimMember(vscode.env, 'remoteName');
+        rememberShimMember(vscode.window, 'terminals');
+        rememberShimMember(vscode.workspace, 'isTrusted');
+        rememberShimMember(vscode.workspace, 'getConfiguration');
+
+        vscode.UIKind = { Desktop: 1, Web: 2 };
+        vscode.ExtensionKind = { UI: 1, Workspace: 2 };
+        vscode.env.uiKind = vscode.UIKind.Desktop;
+        vscode.env.remoteName = undefined;
+        vscode.window.terminals = [];
+        vscode.workspace.isTrusted = true;
+        vscode.workspace.getConfiguration = () => ({
+            get: (_key: string, defaultValue?: unknown) => defaultValue,
+            inspect: () => undefined,
+            update: async () => undefined
+        });
+
+        for (const specifier of [
+            '../diagnostics/ExecutionContextDetector',
+            '../diagnostics/ProxyRuntimeDiagnostics'
+        ]) {
+            const resolved = require.resolve(specifier);
+            droppedCacheEntries.push({ resolved, previous: require.cache[resolved] });
+            delete require.cache[resolved];
+        }
+        const diagnostics = require('../diagnostics/ProxyRuntimeDiagnostics') as typeof import('../diagnostics/ProxyRuntimeDiagnostics');
+        Diagnostics = diagnostics.ProxyRuntimeDiagnostics;
+    });
+
     // Put the shim singleton and the require cache back the way this file
     // found them: members it added are deleted, members it replaced get their
     // original value, and evicted cache entries are restored (or the freshly

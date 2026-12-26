@@ -85,11 +85,11 @@ suite('Credential display masking (#108)', () => {
     });
 
     suite('maskPassword property', () => {
-        test('embedded passwords never survive masking', () => {
+        test('embedded passwords never survive masking', async () => {
             // Noise uses no "p" or "w", so a generated "pw..." password can
             // never appear in the padding by chance.
             const alphabet = 'abcdefghijklmnoqrstuvxyz0123456789 '.split('');
-            fc.assert(
+            await fc.assert(
                 fc.property(
                     fc.array(
                         fc.record({
@@ -172,7 +172,7 @@ suite('Credential display masking (#108)', () => {
             assert.strictEqual(sanitizer.maskPassword('http://proxy.example:8080/'), 'http://proxy.example:8080/');
         });
 
-        test('whitespace-containing passwords never survive masking', () => {
+        test('whitespace-containing passwords never survive masking', async () => {
             // A raw space or tab in a password makes the validator reject the
             // URL, but the rejected value still reaches logs and messages.
             // The password alphabet is letters, digits, space, tab and
@@ -184,7 +184,7 @@ suite('Credential display masking (#108)', () => {
             const passAlphabet =
                 'abcdefghijklmnopqrstuvwxyz0123456789 \t'.split('')
                     .concat(":?#\\%!$&'()*+,;=~._-".split(''));
-            fc.assert(
+            await fc.assert(
                 fc.property(
                     fc.record({
                         user: fc.stringMatching(/^usr[a-z0-9]{3,8}$/),
@@ -613,12 +613,12 @@ suite('Credential display masking (#108)', () => {
             assert.deepStrictEqual(failures, [], failures.join('\n'));
         });
 
-        test('token-like usernames never survive masking', () => {
+        test('token-like usernames never survive masking', async () => {
             // A suffix with an "@" outside a path (' mail a@b') is left out on
             // purpose: the parser then reads the run up to that "@" as
             // userinfo and shows the username, as the pre-#108 masker did.
             const tokenMiddle = ["'", '-', '%', '.', '!', '=', '~', ';', ',', '(', '_', 'a', '0'];
-            fc.assert(
+            await fc.assert(
                 fc.property(
                     fc.record({
                         prefix: fc.constantFrom('', 'err ', 'x=', '"', "'", 'git: ', '(', 'a/', 'see '),
@@ -644,9 +644,9 @@ suite('Credential display masking (#108)', () => {
             );
         });
 
-        test('authority-shape passwords never survive masking', () => {
+        test('authority-shape passwords never survive masking', async () => {
             const middleChars = [' ', TAB, LF, '/', '?', '#', '\\', "'", '"', '=', ':', '%', 'a', '0'];
-            fc.assert(
+            await fc.assert(
                 fc.property(
                     fc.record({
                         prefix: fc.constantFrom('', 'err ', 'x=', "'", '(', 'a/'),
@@ -679,9 +679,9 @@ suite('Credential display masking (#108)', () => {
             );
         });
 
-        test('scheme-less passwords never survive masking', () => {
+        test('scheme-less passwords never survive masking', async () => {
             const middleChars = ["'", '"', '=', ':', '#', '?', '\\', 'a', '0'];
-            fc.assert(
+            await fc.assert(
                 fc.property(
                     fc.record({
                         boundary: fc.constantFrom('', 'cfg ', 'cfg='),

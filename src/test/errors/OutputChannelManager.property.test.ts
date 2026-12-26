@@ -82,7 +82,7 @@ suite('OutputChannelManager Property Tests', () => {
         const numRuns = getPropertyTestRuns();
 
         await fc.assert(
-            fc.asyncProperty(
+            fc.property(
                 fc.string({ minLength: 1, maxLength: 100 }), // message
                 errorDetailsGenerator(), // details
                 async (message: string, details: ErrorDetails) => {

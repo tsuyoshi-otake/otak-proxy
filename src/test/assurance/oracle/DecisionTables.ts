@@ -188,8 +188,8 @@ export const SYNC_DECISION_TABLE: readonly DecisionTableRow<SyncInput, string>[]
     {
         oracleCaseId: 'ORC-SYNC-001',
         requirements: ['DVA-2.2', 'DVA-3.4', 'DVA-8.5'],
-        precondition: 'A remote revision has a newer valid logical timestamp.',
-        input: { localTimestamp: 10, remoteTimestamp: 11, localInstanceId: 'a', remoteInstanceId: 'b', localVersion: 1, remoteVersion: 2, now: 100 },
+        precondition: 'At equal revisions the remote timestamp is later.',
+        input: { localTimestamp: 10, remoteTimestamp: 11, localInstanceId: 'a', remoteInstanceId: 'b', localVersion: 1, remoteVersion: 1, now: 100 },
         expected: { value: 'remote', terminal: 'applied', reasonCode: 'remote-newer' },
         allowedEffects: ['adopt-remote'],
         prohibitedEffects: ['overwrite-remote-with-stale-local']
@@ -197,8 +197,8 @@ export const SYNC_DECISION_TABLE: readonly DecisionTableRow<SyncInput, string>[]
     {
         oracleCaseId: 'ORC-SYNC-002',
         requirements: ['DVA-2.2', 'DVA-3.4', 'DVA-8.5'],
-        precondition: 'A remote event is older than a valid local revision.',
-        input: { localTimestamp: 11, remoteTimestamp: 10, localInstanceId: 'a', remoteInstanceId: 'b', localVersion: 2, remoteVersion: 1, now: 100 },
+        precondition: 'At equal revisions the local timestamp is later.',
+        input: { localTimestamp: 11, remoteTimestamp: 10, localInstanceId: 'a', remoteInstanceId: 'b', localVersion: 1, remoteVersion: 1, now: 100 },
         expected: { value: 'local', terminal: 'partial', reasonCode: 'stale-remote' },
         allowedEffects: ['reassert-local'],
         prohibitedEffects: ['adopt-stale-remote']
@@ -220,5 +220,23 @@ export const SYNC_DECISION_TABLE: readonly DecisionTableRow<SyncInput, string>[]
         expected: { value: 'remote', terminal: 'applied', reasonCode: 'equal-time-remote-tiebreak' },
         allowedEffects: ['adopt-remote'],
         prohibitedEffects: []
+    },
+    {
+        oracleCaseId: 'ORC-SYNC-008',
+        requirements: ['DVA-2.2', 'DVA-3.4', 'DVA-8.5'],
+        precondition: 'The same actor publishes a higher revision after a clock rollback.',
+        input: { localTimestamp: 1, remoteTimestamp: 0, localInstanceId: 'a', remoteInstanceId: 'a', localVersion: 0, remoteVersion: 1, now: 2000 },
+        expected: { value: 'remote', terminal: 'applied', reasonCode: 'remote-newer' },
+        allowedEffects: ['adopt-remote'],
+        prohibitedEffects: ['overwrite-remote-with-stale-local']
+    },
+    {
+        oracleCaseId: 'ORC-SYNC-009',
+        requirements: ['DVA-2.2', 'DVA-3.4', 'DVA-8.5'],
+        precondition: 'A delayed lower revision carries a later valid timestamp.',
+        input: { localTimestamp: 0, remoteTimestamp: 1, localInstanceId: 'a', remoteInstanceId: 'b', localVersion: 1, remoteVersion: 0, now: 2000 },
+        expected: { value: 'local', terminal: 'partial', reasonCode: 'stale-remote' },
+        allowedEffects: ['reassert-local'],
+        prohibitedEffects: ['adopt-stale-remote']
     }
 ];

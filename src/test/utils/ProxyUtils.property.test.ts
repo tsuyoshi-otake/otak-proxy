@@ -26,8 +26,8 @@ suite('ProxyUtils Property Tests', function() {
      * If all fail, the overall test fails.
      */
     suite('Property 4: Parallel test early termination', () => {
-        test('should return success=true if at least one URL succeeds in simulation', () => {
-            fc.assert(
+        test('should return success=true if at least one URL succeeds in simulation', async () => {
+            await fc.assert(
                 fc.property(
                     // Generate 1-5 test results where at least one is success
                     fc.array(fc.boolean(), { minLength: 1, maxLength: 5 }).filter(arr => arr.some(v => v)),
@@ -42,8 +42,8 @@ suite('ProxyUtils Property Tests', function() {
             );
         });
 
-        test('should return success=false if all URLs fail in simulation', () => {
-            fc.assert(
+        test('should return success=false if all URLs fail in simulation', async () => {
+            await fc.assert(
                 fc.property(
                     // Generate 1-5 test results where all are false
                     fc.array(fc.constant(false), { minLength: 1, maxLength: 5 }),
@@ -60,7 +60,7 @@ suite('ProxyUtils Property Tests', function() {
 
         test('testProxyConnectionParallel returns correct structure with arbitrary test URLs', async () => {
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     // Generate valid proxy URL
                     validProxyUrlGenerator(),
                     // Generate 1-3 test URLs (keeping it small to avoid long timeouts)
@@ -104,7 +104,7 @@ suite('ProxyUtils Property Tests', function() {
 
         test('testProxyConnectionParallel completes within timeout bound', async () => {
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     // Generate timeout between 500-1500ms
                     fc.integer({ min: 500, max: 1500 }),
                     async (timeout) => {
@@ -128,7 +128,7 @@ suite('ProxyUtils Property Tests', function() {
 
         test('testProxyConnectionParallel preserves test URL list in result', async () => {
             await fc.assert(
-                fc.asyncProperty(
+                fc.property(
                     // Generate 1-3 unique test URLs
                     fc.uniqueArray(
                         fc.constantFrom(

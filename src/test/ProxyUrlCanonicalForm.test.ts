@@ -119,8 +119,8 @@ suite('Proxy URL canonical form (#108)', () => {
     });
 
     suite('property: canonical form preserves accepted URLs', () => {
-        test('every URL the validator already accepted is unchanged by canonicalization', () => {
-            fc.assert(
+        test('every URL the validator already accepted is unchanged by canonicalization', async () => {
+            await fc.assert(
                 fc.property(validProxyUrlGenerator(), (url) => {
                     const result = validator.validate(url);
                     assert.strictEqual(result.isValid, true, `${url} unexpectedly rejected: ${result.errors.join(', ')}`);
@@ -131,8 +131,8 @@ suite('Proxy URL canonical form (#108)', () => {
             );
         });
 
-        test('only the scheme letter case may differ (upper-case input)', () => {
-            fc.assert(
+        test('only the scheme letter case may differ (upper-case input)', async () => {
+            await fc.assert(
                 fc.property(validProxyUrlGenerator(), (url) => {
                     const upper = url.replace(/^https?:\/\//, scheme => scheme.toUpperCase());
                     assert.strictEqual(canonicalizeProxyUrl(upper), url);
@@ -237,7 +237,7 @@ suite('Proxy URL canonical form (#108)', () => {
     suite('credential round trip', () => {
         // WHATWG strips tab/CR/LF outright, so they are removed. The grapheme
         // unit covers non-ASCII and astral credentials that a plain fc.string()
-        // never produced (fc 4.3.0 defaults to ASCII graphemes).
+        // never produced with the default ASCII generator.
         const credentialStringArb = fc.string({
             unit: fc.oneof(
                 fc.constantFrom('%', '@', ':', '/', '?', '#', ' '),
@@ -247,8 +247,8 @@ suite('Proxy URL canonical form (#108)', () => {
         const credentialArb = fc.tuple(credentialStringArb, credentialStringArb)
             .filter(([username, password]) => Boolean(username || password));
 
-        test('the credential domain actually contains non-ASCII and reserved characters', () => {
-            const samples = fc.sample(credentialArb, { numRuns: 2000, seed: 42 });
+        test('the credential domain actually contains non-ASCII and reserved characters', async () => {
+            const samples = await fc.sample(credentialArb, { numRuns: 2000, seed: 42 });
             const codePoints = samples.flatMap(([username, password]) =>
                 [...username, ...password].map(c => c.codePointAt(0)!));
             const joined = samples.flat().join('');
@@ -259,8 +259,8 @@ suite('Proxy URL canonical form (#108)', () => {
             }
         });
 
-        test('splitProxyUrl(buildProxyUrlWithCredentials(u, p)) decodes to u and p', () => {
-            fc.assert(
+        test('splitProxyUrl(buildProxyUrlWithCredentials(u, p)) decodes to u and p', async () => {
+            await fc.assert(
                 fc.property(credentialArb, ([username, password]) => {
                     const built = buildProxyUrlWithCredentials(
                         'http://proxy.example.com:8080',
@@ -277,14 +277,14 @@ suite('Proxy URL canonical form (#108)', () => {
             );
         });
 
-        test('credentials without % keep the byte-identical pre-#108 encoding', () => {
+        test('credentials without % keep the byte-identical pre-#108 encoding', async () => {
             const noPercentArb = credentialArb
                 .map(([username, password]): [string, string] => [
                     username.replace(/%/g, ''),
                     password.replace(/%/g, '')
                 ]);
 
-            fc.assert(
+            await fc.assert(
                 fc.property(noPercentArb, ([username, password]) => {
                     // Reference output = what the previous implementation produced.
                     const parsed = new URL('http://proxy.example.com:8080');

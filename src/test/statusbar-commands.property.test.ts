@@ -112,7 +112,7 @@ suite('StatusBar Commands Property Tests', () => {
      * to the state and the saved value should match the input
      * Validates: Requirements 2.2
      */
-    test('Property 3: Valid proxy URLs should be persisted correctly', () => {
+    test('Property 3: Valid proxy URLs should be persisted correctly', async () => {
         // Generator for valid proxy URLs
         const validProxyUrlArb = fc.tuple(
             fc.constantFrom('http', 'https'),
@@ -121,7 +121,7 @@ suite('StatusBar Commands Property Tests', () => {
             fc.integer({ min: 1, max: 65535 })
         ).map(([protocol, host, tld, port]) => `${protocol}://${host}${tld}:${port}`);
 
-        fc.assert(
+        await fc.assert(
             fc.property(validProxyUrlArb, (proxyUrl) => {
                 // Validate that the URL passes validation
                 const result = validator.validate(proxyUrl);
@@ -149,7 +149,7 @@ suite('StatusBar Commands Property Tests', () => {
      * display validation errors and not save the invalid value
      * Validates: Requirements 2.4
      */
-    test('Property 4: Invalid proxy URLs should be rejected', () => {
+    test('Property 4: Invalid proxy URLs should be rejected', async () => {
         // Generator for invalid proxy URLs
         const invalidProxyUrlArb = fc.oneof(
             // Missing protocol
@@ -174,7 +174,7 @@ suite('StatusBar Commands Property Tests', () => {
             ).map(([protocol, host]) => `${protocol}://${host}:99999`)
         );
 
-        fc.assert(
+        await fc.assert(
             fc.property(invalidProxyUrlArb, (proxyUrl) => {
                 const result = validator.validate(proxyUrl);
 
@@ -198,7 +198,7 @@ suite('StatusBar Commands Property Tests', () => {
      * the system should display either a success message or error message
      * Validates: Requirements 3.4
      */
-    test('Property 5: Test results should always produce a displayable message', () => {
+    test('Property 5: Test results should always produce a displayable message', async () => {
         // Generator for test result states
         const testResultArb = fc.record({
             success: fc.boolean(),
@@ -206,7 +206,7 @@ suite('StatusBar Commands Property Tests', () => {
             hasErrors: fc.boolean()
         });
 
-        fc.assert(
+        await fc.assert(
             fc.property(testResultArb, (testResult) => {
                 // For any test result, there should be a way to display it
                 if (testResult.success) {
@@ -233,7 +233,7 @@ suite('StatusBar Commands Property Tests', () => {
      * handle it gracefully without crashing
      * Validates: Requirements 4.4
      */
-    test('Property 6: Detection failures should be handled gracefully', () => {
+    test('Property 6: Detection failures should be handled gracefully', async () => {
         // Generator for various error conditions
         const errorConditionArb = fc.record({
             errorType: fc.constantFrom('NetworkError', 'TimeoutError', 'PermissionError', 'ParseError', 'UnknownError'),
@@ -241,7 +241,7 @@ suite('StatusBar Commands Property Tests', () => {
             hasDetails: fc.boolean()
         });
 
-        fc.assert(
+        await fc.assert(
             fc.property(errorConditionArb, (errorCondition) => {
                 // Simulate error handling
                 try {
@@ -271,7 +271,7 @@ suite('StatusBar Commands Property Tests', () => {
      * dependencies are initialized before proceeding
      * Validates: Requirements 5.2
      */
-    test('Property 7: Commands should verify dependencies', () => {
+    test('Property 7: Commands should verify dependencies', async () => {
         // Generator for command + initialization state combinations
         const commandStateArb = fc.record({
             commandId: fc.constantFrom(
@@ -285,7 +285,7 @@ suite('StatusBar Commands Property Tests', () => {
             stateLoaded: fc.boolean()
         });
 
-        fc.assert(
+        await fc.assert(
             fc.property(commandStateArb, (state) => {
                 // For any command, if dependencies are not initialized,
                 // the system should handle it gracefully
@@ -313,7 +313,7 @@ suite('StatusBar Commands Property Tests', () => {
      * reference commands that are registered
      * Validates: Requirements 5.4
      */
-    test('Property 8: Command links should reference registered commands', () => {
+    test('Property 8: Command links should reference registered commands', async () => {
         // The registered commands in the extension
         const registeredCommands = [
             'otak-proxy.toggleProxy',
@@ -337,7 +337,7 @@ suite('StatusBar Commands Property Tests', () => {
             autoProxyUrl: fc.option(fc.webUrl(), { nil: undefined })
         });
 
-        fc.assert(
+        await fc.assert(
             fc.property(proxyStateArb, (_state) => {
                 // For any state, all command links should be valid
                 for (const link of commandLinks) {
@@ -373,7 +373,7 @@ suite('StatusBar Commands Property Tests', () => {
             'otak-proxy.importProxy'
         ];
 
-        fc.assert(
+        await fc.assert(
             fc.property(fc.constantFrom(...commandIds), (commandId) => {
                 // Each command should be registered (verified by subscriptions array)
                 assert.ok(
