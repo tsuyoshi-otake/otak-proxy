@@ -27,7 +27,7 @@ const groupMappings = {
     status: 'verified',
     summary: '固定seed PBT、縮小済みcalibration反例、単独replay。',
     pbt: ['PBT-MODE-001', 'PBT-APPLY-001', 'PBT-TARGET-001', 'PBT-SYNC-001', 'PBT-LIFECYCLE-001', 'PBT-RECOVERY-001', 'PBT-CAL-001'],
-    evidence: ['src/test/assurance/DomainOracle.property.test.ts', 'src/test/assurance/support/PbtLedger.ts', 'evidence/pbt/replay-fixtures.json', 'scripts/assurance/run-pbt-replay.mjs']
+    evidence: ['src/test/assurance/DomainOracle.property.test.ts', 'src/test/assurance/support/PbtRunner.ts', 'src/test/assurance/support/PbtLedger.ts', 'evidence/pbt/replay-fixtures.json', 'scripts/assurance/run-pbt-replay.mjs']
   },
   4: {
     status: 'verified',
@@ -50,7 +50,7 @@ const groupMappings = {
   7: {
     status: 'partial',
     summary: 'CLI、VS Code storage、shared filesystem、local proxyのプロトコル互換境界を検査する。watch/pollと多actorの実filesystem競合は未再現として残す。',
-    tests: ['CT-CLI-GIT-001', 'CT-CLI-NPM-001', 'CT-CLI-PIP-001', 'CT-OPTIONAL-001', 'CT-VSCODE-001', 'CT-STATE-001', 'CT-PROXY-001'],
+    tests: ['CT-CLI-GIT-001', 'CT-CLI-GIT-002', 'CT-CLI-GIT-003', 'CT-CLI-NPM-001', 'CT-CLI-NPM-002', 'CT-CLI-PIP-001', 'CT-OPTIONAL-001', 'CT-VSCODE-001', 'CT-STATE-001', 'CT-PROXY-001'],
     implementation: ['src/config/GitConfigManager.ts', 'src/config/NpmConfigManager.ts', 'src/sync/SharedStateFile.ts'],
     evidence: ['src/test/assurance/ExternalBoundary.contract.test.ts', 'evidence/assumptions.md']
   },
@@ -58,7 +58,7 @@ const groupMappings = {
     status: 'partial',
     summary: '決定的fault injectionで資源、retry、部分失敗、event、cancel、crash/restartを検査する。未実装の資源型とprovider固有の故障形は残存リスクとして明示する。',
     faults: ['F-BND-001', 'F-PARTIAL-001', 'F-RETRY-001', 'F-EVENT-001', 'F-CANCEL-001', 'F-TIMEOUT-001', 'F-CRASH-001', 'F-RESOURCE-001'],
-    tests: ['F-RESOURCE-001', 'F-PERSIST-RETRY-001', 'F-PARTIAL-001', 'F-DETECT-RETRY-001', 'F-EVENT-001', 'F-CANCEL-001', 'F-CRASH-001'],
+    tests: ['F-RESOURCE-001', 'F-PERSIST-RETRY-001', 'F-PARTIAL-001', 'F-PARTIAL-WRITE-001', 'F-GIT-UNSET-5-001', 'F-DETECT-RETRY-001', 'F-EVENT-001', 'F-CANCEL-001', 'F-CRASH-001'],
     tla: ['TLC-LIFECYCLE-*', 'TLC-SYNC-*'],
     evidence: ['evidence/failure-matrix.md', 'src/test/assurance/FailureInjection.integration.test.ts', 'evidence/runs/latest/tla.json']
   },
@@ -158,7 +158,8 @@ function requirementStatement(requirementsSource, id) {
 }
 
 function testIdsFrom(source) {
-  return [...source.matchAll(/\b(?:ORC|PBT|CT|F)-[A-Z]+(?:-[A-Z]+)*-\d+\b/gu)].map(match => match[0]);
+  // An intermediate component may be a CLI exit code, as in F-GIT-UNSET-5-001.
+  return [...source.matchAll(/\b(?:ORC|PBT|CT|F)-[A-Z]+(?:-[A-Z0-9]+)*-\d+\b/gu)].map(match => match[0]);
 }
 
 const requirementsPath = path.join(specRoot, 'requirements.md');
@@ -185,8 +186,8 @@ const mappedRequirementIds = uniqueRequirementIds.filter(id => groupMappings[Num
 const knownTestIds = new Set([
   ...domainManifest.decisions.flatMap(decision => [...decision.oracleCases, ...decision.properties]),
   ...Object.keys(pbtFixtures.generatorVersions),
-  'CT-CLI-GIT-001', 'CT-CLI-NPM-001', 'CT-CLI-PIP-001', 'CT-OPTIONAL-001', 'CT-VSCODE-001', 'CT-STATE-001', 'CT-PROXY-001',
-  'F-RESOURCE-001', 'F-PERSIST-RETRY-001', 'F-PARTIAL-001', 'F-DETECT-RETRY-001', 'F-EVENT-001', 'F-CANCEL-001', 'F-CRASH-001'
+  ...groupMappings[7].tests,
+  ...groupMappings[8].tests
 ]);
 const discoveredTestIds = unique(testSources.flatMap(testIdsFrom));
 const orphanedTestIds = discoveredTestIds.filter(id => !knownTestIds.has(id));

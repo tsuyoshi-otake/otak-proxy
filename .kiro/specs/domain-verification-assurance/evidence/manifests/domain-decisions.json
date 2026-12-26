@@ -48,7 +48,7 @@
         "src/core/ProxyConfigStateTracker.ts#saveProxyConfigResults"
       ],
       "requirements": ["DVA-2.4", "DVA-4.1", "DVA-5.7", "DVA-7.6", "DVA-8.3"],
-      "oracleCases": ["ORC-TARGET-001", "ORC-TARGET-002", "ORC-TARGET-003", "ORC-TARGET-004"],
+      "oracleCases": ["ORC-TARGET-001", "ORC-TARGET-002", "ORC-TARGET-003", "ORC-TARGET-004", "ORC-TARGET-005"],
       "properties": ["PBT-TARGET-001"],
       "boundaries": ["BND-CLI", "BND-VSCODE"]
     },

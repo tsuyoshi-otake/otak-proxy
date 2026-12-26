@@ -88,6 +88,15 @@ suite('Assurance: independent domain oracle examples', () => {
         });
     }
 
+    test('ORC-TARGET-005: only remaining writes are reported after a failed rollback', async () => {
+        const input = { targetName: 'npm configuration', enabled: true, result: 'config-error' } as const;
+        const failure = { success: false, outcome: 'failed' };
+        assert.deepStrictEqual(await targetOutcomeFromSut(input, []), failure);
+        assert.deepStrictEqual(await targetOutcomeFromSut(input, ['https-proxy']), {
+            ...failure, residualKeys: ['https-proxy']
+        });
+    });
+
     for (const row of SYNC_DECISION_TABLE) {
         test(`${row.oracleCaseId}: ${row.precondition}`, () => {
             const expected = expectedSyncWinner(row.input);
