@@ -1,5 +1,11 @@
 # Change Log
 
+## [3.2.30] - 2026-12-26
+
+### Maintenance
+- Proxy behavior and user settings are unchanged. This release updates CI to actions/setup-node 7.2.0 (#149), linting to ESLint 10 (#189), the Node test runner to Mocha 12, and property tests to fast-check 5 (#194, #195).
+- Property tests now wait for asynchronous checks to finish and report failures reliably. Previously recorded counterexamples can still be replayed.
+
 ## [3.2.29] - 2026-12-26
 
 ### Added
