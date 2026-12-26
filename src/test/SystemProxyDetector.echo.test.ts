@@ -22,6 +22,8 @@ import { ProxyStateManager } from '../core/ProxyStateManager';
 import { ProxyMode } from '../core/types';
 import { I18nManager } from '../i18n/I18nManager';
 import { sameProxyUrlWithCredentials } from '../utils/ProxyUrlIdentity';
+import type { CommandExecutor } from '../config/PlatformProxyDetection';
+import { PlatformMocker } from './crossPlatformMockers';
 
 suite('SystemProxyDetector echo suppression (issue #29)', () => {
     let sandbox: sinon.SinonSandbox;
@@ -97,6 +99,39 @@ suite('SystemProxyDetector echo suppression (issue #29)', () => {
             } else {
                 process.env.HTTP_PROXY = originalHttpProxy;
             }
+        }
+    });
+
+    test('VS Code wins until its value is our own write, then WinHTTP can supply the platform proxy (#192)', async () => {
+        const restorePlatform = PlatformMocker.mockPlatform('win32');
+        const detector = new SystemProxyDetector(['vscode', 'platform']);
+        const calls: string[][] = [];
+        let fail = false;
+        sandbox.stub(detector as unknown as { exec: CommandExecutor }, 'exec').callsFake(async (command, args) => {
+            calls.push([command, ...args]);
+            if (command === 'netsh') {
+                if (fail) {
+                    throw new Error('Access is denied.');
+                }
+                return { stdout: 'Proxy Server(s) : http=a.example:8080;https=b.example:8443\nBypass List : <local>', stderr: '' };
+            }
+            return { stdout: '    ProxyEnable REG_DWORD 0x0', stderr: '' };
+        });
+        try {
+            httpProxyValue = 'http://old.example:8080';
+            assert.strictEqual((await detector.detectSystemProxyWithSource()).source, 'vscode');
+            assert.strictEqual(calls.length, 0);
+            detector.setAppliedProxyProvider(async () => ({ url: 'http://old.example:8080', source: 'windows' }));
+            const result = await detector.detectSystemProxyWithSource();
+            assert.strictEqual(result.source, 'windows');
+            assert.strictEqual(result.httpUrl, 'http://a.example:8080');
+            assert.strictEqual(result.httpsUrl, 'http://b.example:8443');
+            assert.strictEqual(result.bypass, '<local>');
+            assert.deepStrictEqual(calls.map(call => call[0]), ['reg', 'reg', 'netsh']);
+            fail = true;
+            assert.strictEqual((await detector.detectSystemProxyWithSource()).kind, 'unknown');
+        } finally {
+            restorePlatform();
         }
     });
 

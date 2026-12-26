@@ -18,6 +18,9 @@ jobs:
   build:
     name: Verify ref, test and package
     if: github.repository == 'tsuyoshi-otake/otak-proxy'
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -40,6 +43,11 @@ jobs:
 
       - name: Verify the tag releases the right commit
         run: node scripts/release/check-release-ref.mjs
+
+      - name: Require successful main CI for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/check-release-ci.mjs
 
       - name: Install dependencies
         run: npm ci

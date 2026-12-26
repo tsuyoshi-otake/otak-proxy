@@ -1,0 +1,7 @@
+{
+  "feature_name": "winhttp-proxy-fallback",
+  "language": "ja",
+  "tracking_issue": 192,
+  "phase": "implementation-complete",
+  "authorization": "WinINet に設定がない場合の WinHTTP 検出、不一致・取得失敗・残存の診断、リセットの明示承認を維持する方針をユーザーが承認し、実装を依頼した"
+}

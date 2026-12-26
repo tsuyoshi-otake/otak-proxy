@@ -6,6 +6,7 @@ import { InputSanitizer } from '../../validation/InputSanitizer';
 import { CommandContext } from '../../commands/types';
 import { ProxyMode, ProxyState, StateCommitResult, stateRevision } from '../../core/types';
 import { ProxyStateManager } from '../../core/ProxyStateManager';
+import { getCredentialKeyForPublicUrl } from '../../security/ProxyCredentialStore';
 import { createRealStateManager } from '../realProxyStateManager';
 import { I18nManager } from '../../i18n/I18nManager';
 import { Logger } from '../../utils/Logger';
@@ -536,6 +537,111 @@ suite('ConfigureUrlCommand Unit Tests', () => {
             assert.strictEqual(reloaded.manualProxyUrl, 'http://other:replaced@proxy.example:8080');
             assert.strictEqual(reloaded.requiresAuth, true);
             assert.deepStrictEqual(reloaded.authRequiredProxyUrls, ['http://proxy.example:8080/']);
+        });
+
+        test('rotating a live fallback survives a bookkeeping save and a reload (#193)', async () => {
+            const { manager, reload, persistedState, secrets } = realManager();
+            const original = 'http://user:original@proxy.example:8080';
+            const replacement = 'http://user:replacement@proxy.example:8080';
+            await manager.saveState({
+                mode: ProxyMode.Auto,
+                usingFallbackProxy: true,
+                manualProxyUrl: original,
+                autoProxyUrl: original,
+                fallbackProxyUrl: original,
+                lastSystemProxyUrl: original
+            });
+            showInputBoxStub.resolves(replacement);
+            assert.strictEqual((await executeConfigureUrl(realManagerContext(manager))).success, true);
+
+            const live = await manager.getState();
+            assert.strictEqual(live.autoProxyUrl, replacement);
+            assert.strictEqual(live.fallbackProxyUrl, replacement);
+            assert.strictEqual(live.lastSystemProxyUrl, replacement);
+            await manager.saveState({ ...live, lastTestTimestamp: 123 });
+            const restored = await reload();
+            assert.strictEqual(restored.manualProxyUrl, replacement);
+            assert.strictEqual(restored.autoProxyUrl, replacement);
+            assert.strictEqual(restored.fallbackProxyUrl, replacement);
+            assert.strictEqual(restored.lastSystemProxyUrl, replacement);
+            assert.doesNotMatch(JSON.stringify([...secrets.values()]), /original/);
+            assert.doesNotMatch(JSON.stringify(persistedState()), /original|replacement/);
+        });
+
+        for (const next of ['', 'http://other.example:8080']) {
+            test(`a ${next ? 'different' : 'cleared'} manual URL forgets the old login when returning to the address (#193)`, async () => {
+                const { manager, reload, secrets } = realManager();
+                const original = 'http://user:original@proxy.example:8080';
+                await manager.saveState({
+                    mode: ProxyMode.Off,
+                    manualProxyUrl: original,
+                    lastSystemProxyUrl: original
+                });
+                const ctx = realManagerContext(manager);
+                showInputBoxStub.resolves(next);
+                assert.strictEqual((await executeConfigureUrl(ctx)).success, true);
+                await manager.saveState(await manager.getState());
+                assert.strictEqual(secrets.has(getCredentialKeyForPublicUrl('http://proxy.example:8080/')), false);
+
+                showInputBoxStub.resolves('http://proxy.example:8080');
+                assert.strictEqual((await executeConfigureUrl(ctx)).success, true);
+                assert.strictEqual((await manager.getState()).manualProxyUrl, 'http://proxy.example:8080');
+                assert.doesNotMatch((await reload()).manualProxyUrl!, /@/);
+            });
+        }
+
+        test('the first manual edit retires a login seeded from settings before a state was saved (#193)', async () => {
+            const { manager, settings, secrets } = realManager();
+            const key = getCredentialKeyForPublicUrl('http://proxy.example:8080/');
+            settings.set('proxyUrl', 'http://user:original@proxy.example:8080');
+            await manager.getState();
+            assert.strictEqual(secrets.has(key), true);
+            showInputBoxStub.resolves('http://other.example:8080');
+            assert.strictEqual((await executeConfigureUrl(realManagerContext(manager))).success, true);
+            assert.strictEqual(secrets.has(key), false);
+        });
+
+        test('a rejected rotation reports failure before a different login can appear on reload (#193)', async () => {
+            const { extensionContext, manager, reload, settings } = realManager();
+            const original = 'http://user:original@proxy.example:8080';
+            await manager.saveState({ mode: ProxyMode.Off, manualProxyUrl: original });
+            await manager.getState();
+            sandbox.stub(extensionContext.secrets, 'store').rejects(new Error('access denied'));
+            showInputBoxStub.resolves('http://user:replacement@proxy.example:8080');
+            const outcome = await executeConfigureUrl(realManagerContext(manager));
+            assert.strictEqual(outcome.success, false);
+            assert.strictEqual(settings.has('proxyUrl'), false);
+            assert.strictEqual((await manager.getState()).manualProxyUrl, original);
+            assert.strictEqual((await reload()).manualProxyUrl, original);
+        });
+
+        test('a failed credential removal leaves the old manual selection in place and reports failure (#193)', async () => {
+            const { extensionContext, manager, reload, settings } = realManager();
+            const original = 'http://user:original@proxy.example:8080';
+            await manager.saveState({ mode: ProxyMode.Off, manualProxyUrl: original });
+            const ctx = realManagerContext(manager);
+            await manager.getState();
+            sandbox.stub(extensionContext.secrets, 'delete').rejects(new Error('access denied'));
+            showInputBoxStub.resolves('');
+
+            const outcome = await executeConfigureUrl(ctx);
+            assert.strictEqual(outcome.success, false);
+            assert.strictEqual(settings.has('proxyUrl'), false);
+            assert.strictEqual((await reload()).manualProxyUrl, original);
+        });
+
+        test('changing a manual URL does not forget the credentials of a live system proxy (#193)', async () => {
+            const { manager, reload } = realManager();
+            const system = 'http://user:system@proxy.example:8080';
+            await manager.saveState({
+                mode: ProxyMode.Auto,
+                manualProxyUrl: system,
+                autoProxyUrl: system,
+                lastDetectionSource: 'windows'
+            });
+            showInputBoxStub.resolves('http://other.example:8080');
+            assert.strictEqual((await executeConfigureUrl(realManagerContext(manager))).success, true);
+            assert.strictEqual((await reload()).autoProxyUrl, system);
         });
 
         test('submitting a different credential-free URL stores no credentials', async () => {

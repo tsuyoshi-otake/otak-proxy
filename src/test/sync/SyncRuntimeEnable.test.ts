@@ -5,6 +5,8 @@ import * as path from 'path';
 import { ProxyMode } from '../../core/types';
 import { SyncManager } from '../../sync/SyncManager';
 import { RemoteSyncDelivery } from '../../sync/SyncReconciler';
+import type { ISharedStateFile, SharedState } from '../../sync/SharedStateFile';
+import type { IFileWatcher } from '../../sync/FileWatcher';
 
 /**
  * #137 item 1: enabling `syncEnabled` while the extension keeps running must
@@ -65,6 +67,153 @@ suite('Runtime enable adopts the shared state (#137)', function() {
             await new Promise(resolve => setTimeout(resolve, 10));
         }
     }
+
+    suite('Sync start and stop race (#193)', () => {
+        function gate() {
+            let release!: () => void;
+            const waiting = new Promise<void>(resolve => { release = resolve; });
+            return { waiting, release };
+        }
+
+        function harness() {
+            const config = mockConfig(true);
+            const manager = new SyncManager(testDir, 'window-a', config, 'test');
+            managers.push(manager);
+            const { sharedStateFile, fileWatcher } = manager as unknown as {
+                sharedStateFile: ISharedStateFile;
+                fileWatcher: IFileWatcher;
+            };
+            const deliveries: number[] = [];
+            manager.on('remoteChange', ({ version }: RemoteSyncDelivery) => deliveries.push(version));
+            const snapshot = (version: number): SharedState => ({
+                version, lastModified: Date.now(), lastModifiedBy: 'window-b',
+                proxyState: { mode: ProxyMode.Auto, autoProxyUrl: `http://proxy-${version}.example:8080` }
+            });
+            const registrations = () => {
+                const file = path.join(testDir, 'otak-proxy-sync', 'instances.lock');
+                return JSON.parse(fs.readFileSync(file, 'utf8')).instances.length;
+            };
+            return { config, manager, sharedStateFile, fileWatcher, deliveries, snapshot, registrations };
+        }
+
+        test('disabling during the first read cancels duplicate starts and removes the registration', async () => {
+            const h = harness();
+            const entered = gate();
+            const read = gate();
+            let reads = 0;
+            h.sharedStateFile.read = async () => {
+                reads++;
+                entered.release();
+                await read.waiting;
+                return h.snapshot(1);
+            };
+            const first = h.manager.start(true);
+            await entered.waiting;
+            const second = h.manager.start(true);
+            h.config.set(false);
+            read.release();
+            const results = await Promise.all([first, second]);
+            await h.manager.stop();
+            assert.deepStrictEqual(results, [false, false]);
+            assert.strictEqual(reads, 1);
+            assert.deepStrictEqual(h.deliveries, []);
+            assert.strictEqual(h.manager.getCurrentSharedState(), null);
+            assert.strictEqual(h.manager.getSyncStatus().enabled, false);
+            assert.strictEqual(h.fileWatcher.isWatching(), false);
+            assert.strictEqual(h.registrations(), 0);
+        });
+
+        test('rapid disable and re-enable adopts only the new session, once', async () => {
+            const h = harness();
+            const entered = gate();
+            const read = gate();
+            let reads = 0;
+            h.sharedStateFile.read = async () => {
+                const version = ++reads;
+                if (version === 1) {
+                    entered.release();
+                    await read.waiting;
+                }
+                return h.snapshot(version);
+            };
+            const old = h.manager.start(true);
+            await entered.waiting;
+            h.config.set(false);
+            h.config.set(true);
+            const current = h.manager.start();
+            read.release();
+            assert.deepStrictEqual(await Promise.all([old, current]), [false, true]);
+            assert.deepStrictEqual(h.deliveries, [2]);
+            assert.strictEqual(h.manager.getCurrentSharedState()?.autoProxyUrl, h.snapshot(2).proxyState.autoProxyUrl);
+            assert.strictEqual(h.manager.getSyncStatus().enabled, true);
+            assert.strictEqual(h.registrations(), 1);
+        });
+
+        test('a late read from a stopped session cannot enter a new session', async () => {
+            const h = harness();
+            await h.manager.start();
+            const entered = gate();
+            const read = gate();
+            h.sharedStateFile.read = async () => {
+                entered.release();
+                await read.waiting;
+                return h.snapshot(4);
+            };
+            const sync = h.manager.triggerSync();
+            await entered.waiting;
+            await h.manager.stop();
+            h.sharedStateFile.read = async () => h.snapshot(3);
+            await h.manager.start();
+            read.release();
+            assert.strictEqual((await sync).success, false);
+            assert.deepStrictEqual(h.deliveries, []);
+            assert.strictEqual(h.manager.getCurrentSharedState()?.autoProxyUrl, h.snapshot(3).proxyState.autoProxyUrl);
+        });
+
+        test('a late save cannot authorize an apply or block a lower version in a new session', async () => {
+            const h = harness();
+            await h.manager.start();
+            const entered = gate();
+            const saved = gate();
+            const applied: number[] = [];
+            const deliver = (version: number) => h.manager.absorbRemoteChange(
+                { version, state: h.snapshot(version).proxyState },
+                async () => {
+                    if (version === 4) {
+                        entered.release();
+                        await saved.waiting;
+                    }
+                    return version;
+                },
+                async adopted => {
+                    if (await adopted()) {
+                        applied.push(version);
+                    }
+                }
+            );
+            const old = deliver(4);
+            await entered.waiting;
+            await h.manager.stop();
+            await h.manager.start();
+            saved.release();
+            await old;
+            await deliver(3);
+            assert.deepStrictEqual(applied, [3]);
+        });
+
+        test('a startup error after registration stops watching and permits a fresh start', async () => {
+            const h = harness();
+            const getInterval = h.config.getSyncInterval;
+            h.config.getSyncInterval = () => { throw new Error('cannot schedule'); };
+            assert.strictEqual(await h.manager.start(), false);
+            assert.strictEqual(h.fileWatcher.isWatching(), false);
+            assert.strictEqual(h.manager.getSyncStatus().enabled, false);
+            assert.strictEqual(h.registrations(), 0);
+            h.config.getSyncInterval = getInterval;
+            assert.strictEqual(await h.manager.start(), true);
+            assert.strictEqual(h.registrations(), 1);
+        });
+    });
 
     test('enabling sync at runtime delivers the shared state another window published', async () => {
         // Window B: sync on, user toggled Off — the shared file carries v1:off.

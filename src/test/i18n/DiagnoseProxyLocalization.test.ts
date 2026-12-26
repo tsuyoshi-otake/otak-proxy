@@ -55,6 +55,9 @@ const DIAGNOSE_KEYS = [
     'diagnose.reason.effectiveOverride',
     'diagnose.reason.npmNoproxy',
     'diagnose.reason.winhttpParseUnavailable',
+    'diagnose.reason.winhttpUnavailable',
+    'diagnose.reason.winhttpMismatch',
+    'diagnose.reason.winhttpResidual',
     'diagnose.reason.wininetPac',
     'diagnose.reason.gitReadUnavailable',
     'diagnose.reason.npmReadUnavailable',
@@ -152,6 +155,31 @@ suite('Diagnose Proxy localization', () => {
             assert.ok(ja.includes('問題'), `Japanese output should be localized, got: ${ja}`);
         } finally {
             // Restore the default locale so we do not leak singleton state.
+            i18n.initialize('en');
+        }
+    });
+
+    test('WinHTTP diagnostics distinguish read failures, parse failures, mismatches and residual settings (#192)', () => {
+        const i18n = I18nManager.getInstance();
+        const cases = [
+            ['windows.winhttp.unavailable', 'diagnose.reason.winhttpUnavailable'],
+            ['windows.winhttp.parseUnavailable', 'diagnose.reason.winhttpParseUnavailable'],
+            ['windows.winhttp.mismatch', 'diagnose.reason.winhttpMismatch'],
+            ['windows.winhttp.residual', 'diagnose.reason.winhttpResidual']
+        ];
+        try {
+            i18n.initialize('ja');
+            for (const [id, key] of cases) {
+                const issue: ProxyIssue = {
+                    id, fingerprint: id, category: 'info', impact: 'informational',
+                    targetId: 'windows.winhttp', targetHost: 'windowsHost', source: 'registry',
+                    capability: 'readOnly', autoAction: 'none', userAction: 'showDetails', evidence: {}
+                };
+                const text = formatDiagnosticsNotification({ issueCount: 1, issues: [issue] });
+                assert.ok(text.includes(i18n.t(key)), text);
+                assert.ok(!text.includes(id), text);
+            }
+        } finally {
             i18n.initialize('en');
         }
     });

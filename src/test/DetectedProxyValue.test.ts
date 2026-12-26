@@ -36,10 +36,17 @@ suite('DetectedProxyValue #56 — do not collapse HTTP=A HTTPS=B', () => {
         assert.strictEqual(detected.httpsUrl, HTTP_A);
     });
 
-    test('HTTPS-only is singleProxy and does not invent an HTTP peer', () => {
+    test('a single Windows route stays unknown and does not invent a peer (#193)', () => {
+        for (const route of [{ https: HTTPS_B }, { http: HTTP_A }]) {
+            assert.deepStrictEqual(buildDetectedProxyValue({ ...route, source: 'windows' }),
+                { kind: 'unknown', source: null, proxyUrl: null });
+        }
+    });
+
+    test('an HTTPS-only environment proxy retains the singleProxy behavior', () => {
         const detected = buildDetectedProxyValue({
             https: HTTPS_B,
-            source: 'windows'
+            source: 'environment'
         });
 
         assert.strictEqual(detected.kind, 'singleProxy');

@@ -50,6 +50,15 @@ interface PendingPublish {
     generation: number;
 }
 
+/** Identity of one start, including the time spent awaiting registration. */
+interface SyncSession {
+    readonly start: Promise<boolean>;
+    deliverLoadedSharedState: boolean;
+    started: boolean;
+    syncing: boolean;
+    readingChange: boolean;
+}
+
 /**
  * SyncManager coordinates synchronization between multiple otak-proxy instances.
  *
@@ -67,13 +76,14 @@ export class SyncManager extends EventEmitter implements ISyncManager {
     private readonly configManager: ISyncConfigManager;
     private readonly timers: SyncManagerTimers;
 
-    private isStarted: boolean = false;
-    private isSyncing: boolean = false;
+    // A stop invalidates the session immediately. Only resource acquisition
+    // and release are serialized, so a late watcher read cannot hold up stop.
+    private session?: SyncSession;
+    private lifecycleQueue: Promise<void> = Promise.resolve();
     private activeInstances: number = 0;
     private lastSyncTime: number | null = null;
     private lastError: string | null = null;
     private currentState: SyncableState | null = null;
-    private remoteChangeInProgress: boolean = false;
     /**
      * The highest revision of a state this window published or adopted
      * (#108). `revision` is a per-window counter: it is only ever compared
@@ -161,45 +171,74 @@ export class SyncManager extends EventEmitter implements ISyncManager {
     /**
      * Start the sync service
      *
-     * @returns True if started successfully
+     * Concurrent callers share registration. Returns false on failure or
+     * cancellation, true when started or already in configured standalone mode.
      */
-    async start(deliverLoadedSharedState: boolean = false): Promise<boolean> {
-        // Check if sync is enabled in configuration
+    start(deliverLoadedSharedState: boolean = false): Promise<boolean> {
         if (!this.configManager.isSyncEnabled()) {
             Logger.log('Sync is disabled in configuration, running in standalone mode');
-            return true;
+            return Promise.resolve(true);
         }
 
-        if (this.isStarted) {
-            Logger.log('SyncManager already started');
-            return true;
+        if (this.session) {
+            this.session.deliverLoadedSharedState ||= deliverLoadedSharedState;
+            return this.session.start;
         }
 
+        const session: SyncSession = {
+            start: this.enqueue('lifecycleQueue', () => this.startSession(session)),
+            deliverLoadedSharedState,
+            started: false,
+            syncing: false,
+            readingChange: false
+        };
+        this.session = session;
+        return session.start;
+    }
+
+    private isCurrent(session: SyncSession | undefined): boolean {
+        return session !== undefined && session === this.session && this.configManager.isSyncEnabled();
+    }
+
+    private async startSession(session: SyncSession): Promise<boolean> {
+        let ready = false;
         try {
+            if (!this.isCurrent(session)) {
+                return false;
+            }
             // Register this instance
             const registered = await this.instanceRegistry.register();
             if (!registered) {
                 Logger.error('Failed to register instance');
                 return false;
             }
-
-            // Start file watcher
-            const filePath = this.sharedStateFile.getFilePath();
-            this.fileWatcher.start(filePath);
-
-            this.timers.startLifecycleTimers();
-
-            // Load initial state
+            if (!this.isCurrent(session)) {
+                return false;
+            }
+            this.fileWatcher.start(this.sharedStateFile.getFilePath());
             const loadedSharedState = await this.loadInitialState();
+            if (!this.isCurrent(session)) {
+                return false;
+            }
 
-            // Populate cached instance count for synchronous status reporting.
             await this.refreshActiveInstances();
-
-            this.isStarted = true;
+            if (!this.isCurrent(session)) {
+                return false;
+            }
+            if (loadedSharedState) {
+                this.currentState = {
+                    state: loadedSharedState.proxyState,
+                    timestamp: loadedSharedState.lastModified,
+                    instanceId: loadedSharedState.lastModifiedBy,
+                    version: loadedSharedState.version
+                };
+            }
+            this.timers.startLifecycleTimers();
             this.timers.reschedulePeriodicSync();
+            session.started = true;
             this.emitStatusChanged();
 
-            if (deliverLoadedSharedState && loadedSharedState) {
+            if (this.isCurrent(session) && session.deliverLoadedSharedState && loadedSharedState) {
                 // A start triggered by enabling sync at runtime adopts the
                 // shared state exactly like the startup path does: the loaded
                 // file is delivered through the same remoteChange channel a
@@ -212,38 +251,44 @@ export class SyncManager extends EventEmitter implements ISyncManager {
                 });
             }
 
-            Logger.log('SyncManager started successfully');
-            return true;
+            ready = this.isCurrent(session);
+            return ready;
         } catch (error) {
             Logger.error('Failed to start SyncManager:', error);
             this.lastError = error instanceof Error ? error.message : String(error);
             return false;
+        } finally {
+            // A superseding stop already queued release. On a startup failure
+            // without a stop, release here before allowing a retry to register.
+            if (!ready && this.session === session) {
+                this.session = undefined;
+                await this.releaseSession();
+            }
         }
     }
 
     /**
      * Stop the sync service
      */
-    async stop(): Promise<void> {
-        if (!this.isStarted) {
-            return;
+    stop(): Promise<void> {
+        if (!this.session) {
+            return this.lifecycleQueue;
         }
+        this.session = undefined;
+        return this.enqueue('lifecycleQueue', () => this.releaseSession());
+    }
 
+    private async releaseSession(): Promise<void> {
         try {
             this.timers.stopAll();
             this.clearPendingPublishRetry();
-
-            // Stop file watcher
             this.fileWatcher.stop();
-
-            // Unregister instance
-            await this.instanceRegistry.unregister();
-
-            this.isStarted = false;
             this.currentState = null;
+            this.lastObservedFileSignature = null;
             this.activeInstances = 0;
             this.localHistoryRevision = 0;
             this.highestSharedVersion = 0;
+            await this.instanceRegistry.unregister();
             this.emitStatusChanged();
 
             Logger.log('SyncManager stopped');
@@ -257,7 +302,7 @@ export class SyncManager extends EventEmitter implements ISyncManager {
      * the caller observes the failure, while the chain tail swallows it so
      * the next queued task still runs.
      */
-    private enqueue<T>(queueField: 'transitionQueue' | 'deliveryQueue', task: () => Promise<T>): Promise<T> {
+    private enqueue<T>(queueField: 'transitionQueue' | 'deliveryQueue' | 'lifecycleQueue', task: () => Promise<T>): Promise<T> {
         const run = this[queueField].then(task, task);
         this[queueField] = run.then(() => undefined, () => undefined);
         return run;
@@ -273,11 +318,16 @@ export class SyncManager extends EventEmitter implements ISyncManager {
      * @param state The new proxy state
      */
     async notifyChange(state: ProxyState): Promise<void> {
-        if (!this.isStarted || !this.configManager.isSyncEnabled()) {
+        const session = this.session;
+        if (!session?.started || !this.isCurrent(session)) {
             return;
         }
 
-        await this.enqueue('transitionQueue', () => this.publishSnapshot(state));
+        await this.enqueue('transitionQueue', async () => {
+            if (this.isCurrent(session)) {
+                await this.publishSnapshot(state);
+            }
+        });
     }
 
     /**
@@ -308,6 +358,7 @@ export class SyncManager extends EventEmitter implements ISyncManager {
      * nor the watermark (#108).
      */
     private async publishState(state: ProxyState, snapshotRevision?: number, retryPending?: PendingPublish): Promise<void> {
+        const session = this.session;
         try {
             const instanceId = this.instanceRegistry.getInstanceId();
             if (!instanceId) {
@@ -315,6 +366,9 @@ export class SyncManager extends EventEmitter implements ISyncManager {
             }
 
             const onDisk = await this.sharedStateFile.read();
+            if (!this.isCurrent(session)) {
+                return;
+            }
             const expectedVersion = onDisk?.version;
             const version = Math.max(
                 onDisk?.version ?? 0,
@@ -336,6 +390,9 @@ export class SyncManager extends EventEmitter implements ISyncManager {
             const cas = this.sharedStateFile.compareAndSwap
                 ? await this.sharedStateFile.compareAndSwap(expectedVersion, sharedState)
                 : 'written';
+            if (!this.isCurrent(session)) {
+                return;
+            }
             if (cas === 'stale') {
                 Logger.warn(
                     `Discarding stale sync publication (CAS expected version ${String(expectedVersion)}).`
@@ -364,6 +421,9 @@ export class SyncManager extends EventEmitter implements ISyncManager {
 
             if (!this.sharedStateFile.compareAndSwap) {
                 await this.sharedStateFile.write(sharedState);
+                if (!this.isCurrent(session)) {
+                    return;
+                }
             }
 
             this.currentState = {
@@ -385,11 +445,14 @@ export class SyncManager extends EventEmitter implements ISyncManager {
 
             Logger.log(`State change propagated (version ${version})`);
         } catch (error) {
+            if (!this.isCurrent(session)) {
+                return;
+            }
             Logger.error('Failed to notify state change:', error);
             this.lastError = error instanceof Error ? error.message : String(error);
             if (retryPending) {
                 this.queuePublishRetry();
-            } else if (snapshotRevision !== undefined && this.isStarted) {
+            } else if (snapshotRevision !== undefined) {
                 this.schedulePublishRetry(state, snapshotRevision);
             }
         }
@@ -434,7 +497,7 @@ export class SyncManager extends EventEmitter implements ISyncManager {
                     // A newer commit or a stop superseded this retry (#137).
                     return;
                 }
-                if (!this.isStarted || !this.configManager.isSyncEnabled()) {
+                if (!this.isEnabled()) {
                     this.clearPendingPublishRetry();
                     return;
                 }
@@ -462,12 +525,13 @@ export class SyncManager extends EventEmitter implements ISyncManager {
      * the window converges instead of staying diverged (#137).
      */
     private async redeliverSharedState(): Promise<void> {
+        const session = this.session;
         try {
-            if (!this.isStarted || !this.configManager.isSyncEnabled()) {
+            if (!this.isEnabled()) {
                 return;
             }
             const sharedState = await this.sharedStateFile.read();
-            if (sharedState) {
+            if (sharedState && this.isCurrent(session)) {
                 // Forced: the on-disk version may equal the watermark —
                 // nothing else wrote while every publish retry failed, and
                 // the normal version check would suppress exactly the
@@ -517,7 +581,11 @@ export class SyncManager extends EventEmitter implements ISyncManager {
         saveRemoteState: (state: ProxyState) => Promise<number>,
         absorb: (adopted: () => Promise<boolean>) => Promise<unknown>
     ): Promise<void> {
+        const session = this.session;
         const adoption: Promise<boolean> = this.enqueue('transitionQueue', async () => {
+            if (!session?.started || !this.isCurrent(session)) {
+                return false;
+            }
             // A forced delivery exists to re-adopt the version the watermark
             // already holds, so it bypasses equality only — a version below
             // the watermark is still older than what this window has and must
@@ -551,6 +619,9 @@ export class SyncManager extends EventEmitter implements ISyncManager {
                 // adoption must not import an ownership this window does not
                 // hold (#135).
                 const localRevision = await saveRemoteState(stripConvergencePendingToken({ ...delivery.state }));
+                if (!this.isCurrent(session)) {
+                    return false;
+                }
                 this.localHistoryRevision = Math.max(this.localHistoryRevision, localRevision);
                 this.highestSharedVersion = Math.max(this.highestSharedVersion, delivery.version);
                 if (delivery.force) {
@@ -565,6 +636,9 @@ export class SyncManager extends EventEmitter implements ISyncManager {
                 }
                 return true;
             } catch (error) {
+                if (!this.isCurrent(session)) {
+                    return false;
+                }
                 Logger.error('Failed to adopt remote sync delivery:', error);
                 if (this.currentState?.version === delivery.version) {
                     // The cache claims a shared state this adoption just
@@ -601,7 +675,7 @@ export class SyncManager extends EventEmitter implements ISyncManager {
                 return Promise.reject(new Error('adopted() called twice for one remote sync delivery'));
             }
             adoptedCalled = true;
-            return adoption;
+            return adoption.then(accepted => accepted && this.isCurrent(session));
         };
         await this.enqueue('deliveryQueue', () => absorb(adopted));
     }
@@ -610,27 +684,41 @@ export class SyncManager extends EventEmitter implements ISyncManager {
      * Manually trigger a sync
      */
     async triggerSync(): Promise<SyncResult> {
-        if (this.isSyncing || this.remoteChangeInProgress) {
-            return {
-                success: false,
-                instancesNotified: 0,
-                conflictsResolved: 0,
-                error: 'Sync already in progress'
-            };
+        const session = this.session;
+        const stopped: SyncResult = {
+            success: false,
+            instancesNotified: 0,
+            conflictsResolved: 0,
+            error: 'Sync stopped'
+        };
+        if (!session?.started || !this.isCurrent(session)) {
+            return stopped;
+        }
+        if (session.syncing || session.readingChange) {
+            return { ...stopped, error: 'Sync already in progress' };
         }
 
-        this.isSyncing = true;
+        session.syncing = true;
         this.emitStatusChanged();
 
         try {
-            const reconciliation = await this.reconcileWithSharedFile();
+            const reconciliation = await this.reconcileWithSharedFile(session);
+            if (!this.isCurrent(session)) {
+                return stopped;
+            }
 
             // Get active instances
             const instances = await this.instanceRegistry.getActiveInstances();
+            if (!this.isCurrent(session)) {
+                return stopped;
+            }
             this.activeInstances = instances.length;
 
             // Clean up zombies
             const instancesCleaned = await this.instanceRegistry.cleanup();
+            if (!this.isCurrent(session)) {
+                return stopped;
+            }
 
             this.lastSyncTime = Date.now();
             // A pending commit keeps its publish error until the retry lands
@@ -646,6 +734,9 @@ export class SyncManager extends EventEmitter implements ISyncManager {
                 instancesCleaned
             };
         } catch (error) {
+            if (!this.isCurrent(session)) {
+                return stopped;
+            }
             Logger.error('Sync failed:', error);
             this.lastError = error instanceof Error ? error.message : String(error);
 
@@ -657,8 +748,10 @@ export class SyncManager extends EventEmitter implements ISyncManager {
                 error: this.lastError
             };
         } finally {
-            this.isSyncing = false;
-            this.emitStatusChanged();
+            session.syncing = false;
+            if (this.isCurrent(session)) {
+                this.emitStatusChanged();
+            }
         }
     }
 
@@ -667,11 +760,11 @@ export class SyncManager extends EventEmitter implements ISyncManager {
      */
     getSyncStatus(): SyncStatus {
         return {
-            enabled: this.isStarted,
+            enabled: this.isEnabled(),
             activeInstances: this.activeInstances,
             lastSyncTime: this.lastSyncTime,
             lastError: this.lastError,
-            isSyncing: this.isSyncing
+            isSyncing: this.session?.syncing ?? false
         };
     }
 
@@ -682,14 +775,14 @@ export class SyncManager extends EventEmitter implements ISyncManager {
      * publishing this instance's local state.
      */
     getCurrentSharedState(): ProxyState | null {
-        return this.currentState ? { ...this.currentState.state } : null;
+        return this.isEnabled() && this.currentState ? { ...this.currentState.state } : null;
     }
 
     /**
      * Check if sync is enabled
      */
     isEnabled(): boolean {
-        return this.isStarted && this.configManager.isSyncEnabled();
+        return this.session?.started === true && this.configManager.isSyncEnabled();
     }
 
     /**
@@ -721,23 +814,27 @@ export class SyncManager extends EventEmitter implements ISyncManager {
      * Handle remote state change detected by file watcher
      */
     private async handleRemoteChange(): Promise<void> {
-        if (!this.isStarted || this.isSyncing || this.remoteChangeInProgress) {
+        const session = this.session;
+        if (!session?.started || session.syncing || session.readingChange || !this.isCurrent(session)) {
             return;
         }
 
-        this.remoteChangeInProgress = true;
+        session.readingChange = true;
         try {
             // Sample the revision before reading so a write that lands mid-read
             // is re-examined on the next poll instead of being skipped.
             this.lastObservedFileSignature = this.readChangeSignature();
-            await this.reconcileWithSharedFile();
+            await this.reconcileWithSharedFile(session);
         } catch (error) {
+            if (!this.isCurrent(session)) {
+                return;
+            }
             Logger.error('Failed to handle remote change:', error);
             this.lastError = error instanceof Error ? error.message : String(error);
             this.emitStatusChanged();
             this.emit('syncError', error);
         } finally {
-            this.remoteChangeInProgress = false;
+            session.readingChange = false;
         }
     }
 
@@ -746,18 +843,7 @@ export class SyncManager extends EventEmitter implements ISyncManager {
      */
     private async loadInitialState(): Promise<SharedState | null> {
         try {
-            const sharedState = await this.sharedStateFile.read();
-            if (sharedState) {
-                this.currentState = {
-                    state: sharedState.proxyState,
-                    timestamp: sharedState.lastModified,
-                    instanceId: sharedState.lastModifiedBy,
-                    version: sharedState.version
-                };
-
-                Logger.log('Loaded initial state from shared file');
-                return sharedState;
-            }
+            return await this.sharedStateFile.read();
         } catch (error) {
             Logger.warn('Failed to load initial state:', error);
             // Not critical - we'll create state on first change
@@ -770,7 +856,7 @@ export class SyncManager extends EventEmitter implements ISyncManager {
      */
     private handleConfigChange(key: string, value: unknown): void {
         handleSyncConfigChange(key, value, {
-            isStarted: () => this.isStarted,
+            isStarted: () => this.session?.started === true,
             // A runtime enable adopts the already-published shared state the
             // same way startup does, by delivering it as a remote change (#137).
             start: () => void this.start(true),
@@ -779,8 +865,11 @@ export class SyncManager extends EventEmitter implements ISyncManager {
         });
     }
 
-    private async reconcileWithSharedFile(): Promise<{ conflictsResolved: number }> {
+    private async reconcileWithSharedFile(session: SyncSession): Promise<{ conflictsResolved: number }> {
         const sharedState = await this.sharedStateFile.read();
+        if (!this.isCurrent(session)) {
+            return { conflictsResolved: 0 };
+        }
         const localInstanceId = this.instanceRegistry.getInstanceId();
         const result = reconcileSharedState(
             sharedState,
@@ -810,9 +899,13 @@ export class SyncManager extends EventEmitter implements ISyncManager {
             // neither the fence nor the version watermark (#108).
             // While a local commit is still unpublished its retry republishes
             // the newer state instead, so the reassert is skipped (#137).
-            if (!this.pendingPublish && this.isStarted && this.configManager.isSyncEnabled()) {
+            if (!this.pendingPublish && this.isCurrent(session)) {
                 const reasserted = result.reassertLocalState;
-                await this.enqueue('transitionQueue', () => this.publishState(reasserted));
+                await this.enqueue('transitionQueue', async () => {
+                    if (this.isCurrent(session)) {
+                        await this.publishState(reasserted);
+                    }
+                });
             }
             return { conflictsResolved: result.conflictsResolved };
         }
@@ -836,11 +929,18 @@ export class SyncManager extends EventEmitter implements ISyncManager {
     }
 
     private async refreshActiveInstances(): Promise<void> {
+        const session = this.session;
+        if (!session || !this.isCurrent(session)) {
+            return;
+        }
         try {
             const previous = this.activeInstances;
             const instances = await this.instanceRegistry.getActiveInstances();
+            if (!this.isCurrent(session)) {
+                return;
+            }
             this.activeInstances = instances.length;
-            if (this.isStarted && this.activeInstances !== previous) {
+            if (session.started && this.activeInstances !== previous) {
                 this.emitStatusChanged();
             }
         } catch (error) {

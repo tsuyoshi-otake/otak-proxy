@@ -399,7 +399,9 @@ async function startSyncAndLoadSharedState(state: ProxyState): Promise<ProxyStat
     }
 
     try {
-        await syncManager.start();
+        if (!await syncManager.start()) {
+            return state;
+        }
         Logger.log('SyncManager started successfully');
         return await loadSharedStateIfEnabled(state);
     } catch (error) {

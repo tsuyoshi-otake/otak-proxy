@@ -61,6 +61,10 @@ interface OperationResult {
 - 直接・間接依存とも公開から72時間以上たった版を使う。CI はインストール前に `scripts/ci/check-npm-release-age.mjs` で比較元から追加された版の公開日時・配布元・整合性を確認する。Dependabot のセキュリティ更新も対象。ローカルでは `BASE_SHA` に比較元コミットの完全な SHA を設定して同じスクリプトを実行できる。
 - `npm audit --audit-level=high` は開発依存を含めて High 以上で失敗する。更新時は `npm ci`、`npm ls --all`、両テスト系統と VSIX 作成を検証する。`glob` と `minimatch` はテスト・パッケージ作成ツールの要求範囲が修正版に届かないため、該当範囲だけを上書きしている。親の更新時に上書きの要否を再確認する。
 
+### 公開前の CI 確認
+
+公開対象のタグが指すコミットについて、`scripts/release/check-release-ci.mjs` が同じリポジトリの main への push に対する `ci.yml` の最新実行を調べる。成功を確認できない場合はパッケージ作成前に停止する。CI が進行中だった場合は、完了して成功したあとに公開ワークフローを再実行する。
+
 ### 共通コマンド
 
 ```bash

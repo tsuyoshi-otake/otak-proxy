@@ -177,6 +177,23 @@ suite('CommandRegistry Smoke Tests', () => {
         sinon.assert.calledWith(getConfigStub, 'otakProxy');
     });
 
+    test('config-change callback reports a failed manual credential removal without applying (#193)', async () => {
+        const showError = sandbox.spy(baseConfig.userNotifier, 'showError');
+        const apply = sandbox.spy(baseConfig, 'applyProxySettings');
+        sandbox.stub(vscode.workspace, 'getConfiguration').returns({
+            get: () => ''
+        } as unknown as vscode.WorkspaceConfiguration);
+        new CommandRegistry({
+            ...baseConfig,
+            getProxyState: async () => ({ mode: ProxyMode.Manual, manualProxyUrl: 'http://proxy.example:8080' }),
+            saveProxyState: async () => { throw new Error('credential removal failed'); }
+        }).registerAll();
+        const changed = configListenerStub.firstCall.args[0] as (e: vscode.ConfigurationChangeEvent) => Promise<void>;
+        await changed({ affectsConfiguration: key => key === 'otakProxy.proxyUrl' });
+        sinon.assert.calledOnceWithExactly(showError, 'error.configureUrlFailed');
+        sinon.assert.notCalled(apply);
+    });
+
     test('config-change callback: invalid proxyUrl is neither saved nor published and reports invalidProxyUrl once', async () => {
         let saveCalls = 0;
         let publishCalls = 0;

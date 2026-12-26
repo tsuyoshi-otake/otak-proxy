@@ -3,6 +3,8 @@ import * as vscode from 'vscode';
 import { ProxyMode, ProxyState } from '../core/types';
 import { ProxyRuntimeDiagnostics } from '../diagnostics/ProxyRuntimeDiagnostics';
 import { CommandRunner } from '../diagnostics/WindowsProxyDiagnostics';
+import { PlatformMocker } from './crossPlatformMockers';
+import { buildDiagnosticsOutput } from '../commands/DiagnoseProxyCommand';
 
 function createContext(): vscode.ExtensionContext {
     return {
@@ -30,6 +32,108 @@ function stubOtakProxyConfiguration(): () => void {
 }
 
 suite('ProxyRuntimeDiagnostics Test Suite', () => {
+    test('bare userinfo is removed from proxy fields before caching or copying a report (#193)', async () => {
+        const restoreConfig = stubOtakProxyConfiguration();
+        const original = process.env.HTTP_PROXY;
+        const bare = 'privateMarker@proxy.example:3128';
+        process.env.HTTP_PROXY = bare;
+        let reads = 0;
+        const diagnostics = new ProxyRuntimeDiagnostics(createContext(), async () => ({ mode: ProxyMode.Off }), {
+            commandRunner: async (command, args) => {
+                if (args.includes('--json')) {
+                    reads++;
+                    return { stdout: JSON.stringify({
+                        proxy: bare, 'https-proxy': bare, noproxy: [bare], registry: 'https://' + bare
+                    }), stderr: '' };
+                }
+                return {
+                    stdout: command !== 'git' ? '' : args.includes('--get-regexp') ? 'remote.origin.proxy ' + bare : bare,
+                    stderr: ''
+                };
+            }
+        });
+        try {
+            for (const report of [await diagnostics.run(), await diagnostics.run()]) {
+                assert.doesNotMatch(JSON.stringify(buildDiagnosticsOutput(report, undefined)), /privateMarker/);
+                for (const source of ['terminal', 'git', 'npm']) {
+                    assert.match(JSON.stringify(report.observations[source]), /proxy\.example:3128/);
+                }
+                assert.ok(report.issues.some(issue => issue.id === 'git.managedProxyResidual'));
+            }
+            assert.strictEqual(reads, 1);
+            assert.doesNotMatch(JSON.stringify(diagnostics['slowCache']), /privateMarker/);
+        } finally {
+            if (original === undefined) {
+                delete process.env.HTTP_PROXY;
+            } else {
+                process.env.HTTP_PROXY = original;
+            }
+            restoreConfig();
+        }
+    });
+
+    test('known secrets cannot rewrite issue IDs, actions or convergence decisions (#193)', async () => {
+        const restoreConfig = stubOtakProxyConfiguration();
+        try {
+            const diagnostics = new ProxyRuntimeDiagnostics(createContext(), async () => ({
+                mode: ProxyMode.Auto,
+                autoProxyUrl: 'http://new.example:8080',
+                manualProxyUrl: 'http://git:o@fallback.example:8080',
+                gitConfigured: true,
+                targetOutcomes: { git: 'configured' }
+            }), {
+                commandRunner: async (command, args) => ({
+                    stdout: command === 'git' && args.includes('http.proxy') ? 'http://old.example:8080' : '{}',
+                    stderr: ''
+                })
+            });
+            const report = await diagnostics.run();
+            const issue = report.issues.find(item => item.id === 'git.managedProxyMismatch');
+            assert.ok(issue);
+            assert.strictEqual(issue.targetId, 'git.global.proxy');
+            assert.strictEqual(issue.impact, 'blocksConvergence');
+            assert.strictEqual(issue.autoAction, 'none');
+            assert.strictEqual(report.runtimeState, 'partial');
+            assert.strictEqual(report.converged, false);
+        } finally {
+            restoreConfig();
+        }
+    });
+
+    test('WinHTTP residual follows Off, On and waiting across a shared snapshot (#192)', async () => {
+        const restoreConfig = stubOtakProxyConfiguration();
+        const restorePlatform = PlatformMocker.mockPlatform('win32');
+        let state = { mode: ProxyMode.Off } as ProxyState;
+        const calls: string[][] = [];
+        const runner: CommandRunner = async (command, args) => {
+            let stdout = args.includes('--json') ? '{}' : '';
+            if (command === 'netsh') {
+                calls.push(args);
+                stdout = 'Proxy Server(s) : http://person:hidden-password@win.example:8080';
+            }
+            return { stdout, stderr: '' };
+        };
+        const diagnostics = new ProxyRuntimeDiagnostics(createContext(), async () => state, { commandRunner: runner });
+        const hasResidual = async () => {
+            const report = await diagnostics.run();
+            assert.doesNotMatch(JSON.stringify(report), /hidden-password/);
+            return report.issues.some(issue => issue.id === 'windows.winhttp.residual');
+        };
+        try {
+            assert.deepStrictEqual(await Promise.all([hasResidual(), hasResidual()]), [true, true]);
+            state = { ...state, mode: ProxyMode.Auto, autoProxyUrl: 'http://win.example:8080' };
+            assert.strictEqual(await hasResidual(), false);
+            state = { ...state, autoModeOff: true };
+            assert.strictEqual(await hasResidual(), true);
+            state = { ...state, usingFallbackProxy: true };
+            assert.strictEqual(await hasResidual(), false);
+            assert.deepStrictEqual(calls, [['winhttp', 'show', 'proxy']]);
+        } finally {
+            restorePlatform();
+            restoreConfig();
+        }
+    });
+
     test('uses one npm config snapshot for concurrent slow diagnostics', async () => {
         const restoreConfig = stubOtakProxyConfiguration();
         const calls: Array<{ command: string; args: string[] }> = [];

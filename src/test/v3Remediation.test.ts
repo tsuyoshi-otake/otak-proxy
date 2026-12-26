@@ -285,6 +285,37 @@ suite('v3 remediation foundation', () => {
         }
     });
 
+    test('a timeout and a subsequent mismatch share one retry budget (#193)', async () => {
+        const restoreConfig = stubOtakProxyConfiguration({ notificationLevel: 'off', hostUserLockEnabled: false });
+        let attempts = 0;
+        let sleeps = 0;
+        const reports: boolean[] = [];
+        const issue = managedConvergenceIssue('git.managedProxyMismatch', 'git.global.proxy');
+        const service = new ProxyRemediationService(createContext(new Map()), async () => ({ mode: ProxyMode.Auto }), {
+            diagnostics: {
+                run: async (options?: { bypassSlowCache?: boolean }) => {
+                    reports.push(options?.bypassSlowCache === true);
+                    return diagnosticReport([issue]);
+                }
+            } as ProxyRuntimeDiagnostics,
+            sleep: async () => { sleeps++; }
+        });
+        try {
+            const result = await service.applyWithSafety('http://proxy.example:8080', true,
+                { trigger: 'manual' }, async () => ++attempts === 1
+                    ? detailedResult(false, [{ target: 'Git configuration', message: 'timeout', errorType: 'TIMEOUT' }])
+                    : detailedResult(true));
+            assert.strictEqual(attempts, 2);
+            assert.strictEqual(sleeps, 1);
+            assert.deepStrictEqual(reports, [true]);
+            assert.strictEqual(result.success, false);
+            assert.strictEqual(result.outcome.stopReason, 'retryExhausted');
+            assert.deepStrictEqual(result.outcome.remainingBlockerIds, [issue.id]);
+        } finally {
+            restoreConfig();
+        }
+    });
+
     test('ProxyRemediationService does not retry permanent configuration failures', async () => {
         const restoreConfig = stubOtakProxyConfiguration({
             notificationLevel: 'off',

@@ -1,8 +1,11 @@
 import { Logger } from '../utils/Logger';
-import { buildDetectedProxyValue, normalizeProxyEndpoint, unknownDetection } from './DetectedProxyValue';
+import { buildDetectedProxyValue, unknownDetection } from './DetectedProxyValue';
+import { parseWindowsProxyServer, readWinHttpProxy, usableWindowsRoutes } from './WindowsProxySettings';
 import type { ProxyDetectionWithSource } from './SystemProxyDetector';
 import { createUnsupportedAutoConfigIssue } from '../diagnostics/unsupportedAutoConfig';
 import { parseRegValue, dwordIsEnabled } from '../utils/WindowsRegistryValue';
+
+export { parseWindowsProxyServer, type WindowsProxyServerParse } from './WindowsProxySettings';
 
 /** `env` is merged over the inherited environment by the real executor. */
 export interface CommandOptions {
@@ -14,11 +17,6 @@ export type CommandExecutor = (
     args: string[],
     options?: CommandOptions
 ) => Promise<{ stdout: string; stderr: string }>;
-
-export interface WindowsProxyServerParse {
-    http?: string;
-    https?: string;
-}
 
 const FALLBACK_MACOS_SERVICES = ['Wi-Fi', 'Ethernet', 'Thunderbolt Ethernet'];
 
@@ -63,67 +61,69 @@ const WINDOWS_INTERNET_SETTINGS_KEY =
     'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
 
 export async function detectWindowsProxy(exec: CommandExecutor): Promise<ProxyDetectionWithSource> {
+    let stdout: string;
     try {
-        const { stdout } = await exec('reg', ['query', WINDOWS_INTERNET_SETTINGS_KEY]);
-        const proxyEnable = dwordIsEnabled(parseRegValue(stdout, 'ProxyEnable'));
-        const proxyServer = parseRegValue(stdout, 'ProxyServer');
-        const autoConfigUrl = parseRegValue(stdout, 'AutoConfigURL');
-        const autoDetect = dwordIsEnabled(parseRegValue(stdout, 'AutoDetect'));
-        const bypass = parseRegValue(stdout, 'ProxyOverride');
-
-        if (proxyEnable && proxyServer) {
-            const parsed = parseWindowsProxyServer(proxyServer);
-            return buildDetectedProxyValue({
-                http: parsed.http,
-                https: parsed.https,
-                bypass,
-                source: 'windows'
-            });
-        }
-
-        if (autoConfigUrl) {
-            return {
-                proxyUrl: null,
-                source: 'windows',
-                kind: 'pac',
-                capability: 'unsupported',
-                issue: createUnsupportedAutoConfigIssue({
-                    id: 'windows.wininet.pac',
-                    targetId: 'windows.wininet',
-                    targetHost: 'windowsHost',
-                    source: 'registry',
-                    kind: 'pac',
-                    autoConfigUrl
-                })
-            };
-        }
-
-        if (autoDetect) {
-            return {
-                proxyUrl: null,
-                source: 'windows',
-                kind: 'wpad',
-                capability: 'unsupported',
-                issue: createUnsupportedAutoConfigIssue({
-                    id: 'windows.wininet.wpad',
-                    targetId: 'windows.wininet',
-                    targetHost: 'windowsHost',
-                    source: 'registry',
-                    kind: 'wpad',
-                    evidence: { observation: 'registry AutoDetect' }
-                })
-            };
-        }
-
-        return noneDetection();
+        ({ stdout } = await exec('reg', ['query', WINDOWS_INTERNET_SETTINGS_KEY]));
     } catch (error) {
-        if (isMissingRegistryKey(error)) {
-            // No Internet Settings key: nothing configures a WinINet proxy.
-            return noneDetection();
+        if (!isMissingRegistryKey(error)) {
+            Logger.error('Windows registry query failed:', error);
+            return unknownDetection();
         }
-        Logger.error('Windows registry query failed:', error);
+        // No user Internet Settings key. The machine may still use WinHTTP.
+        stdout = '';
+    }
+
+    const proxyEnable = dwordIsEnabled(parseRegValue(stdout, 'ProxyEnable'));
+    const proxyServer = parseRegValue(stdout, 'ProxyServer');
+    const autoConfigUrl = parseRegValue(stdout, 'AutoConfigURL');
+    const autoDetect = dwordIsEnabled(parseRegValue(stdout, 'AutoDetect'));
+
+    if (proxyEnable && proxyServer) {
+        const routes = usableWindowsRoutes(proxyServer);
+        if (!routes) {
+            return unknownDetection();
+        }
+        return buildDetectedProxyValue({
+            ...routes,
+            bypass: parseRegValue(stdout, 'ProxyOverride'),
+            source: 'windows'
+        });
+    }
+
+    if (autoConfigUrl || autoDetect) {
+        const kind = autoConfigUrl ? 'pac' : 'wpad';
+        return {
+            proxyUrl: null,
+            source: 'windows',
+            kind,
+            capability: 'unsupported',
+            issue: createUnsupportedAutoConfigIssue({
+                id: `windows.wininet.${kind}`,
+                targetId: 'windows.wininet',
+                targetHost: 'windowsHost',
+                source: 'registry',
+                kind,
+                ...(autoConfigUrl ? { autoConfigUrl } : { evidence: { observation: 'registry AutoDetect' } })
+            })
+        };
+    }
+
+    // A configured but unreadable server must not silently switch routes.
+    if (proxyEnable) {
         return unknownDetection();
     }
+    const winHttp = await readWinHttpProxy(exec);
+    if (winHttp.winHttpParseStatus !== 'parsed') {
+        return unknownDetection();
+    }
+    if (!winHttp.winHttpProxy) {
+        return noneDetection();
+    }
+    return buildDetectedProxyValue({
+        ...parseWindowsProxyServer(winHttp.winHttpProxy),
+        bypass: winHttp.winHttpBypass,
+        source: 'windows'
+    });
 }
 
 /**
@@ -135,38 +135,6 @@ const REG_MISSING_KEY_PATTERN = /unable to find the specified registry key/i;
 function isMissingRegistryKey(error: unknown): boolean {
     const { message, stderr } = (error ?? {}) as { message?: unknown; stderr?: unknown };
     return [message, stderr].some(text => typeof text === 'string' && REG_MISSING_KEY_PATTERN.test(text));
-}
-
-/**
- * `ProxyServer` is either one endpoint (`host:port`) or `scheme=endpoint`
- * parts; parts are separated by `;` or whitespace, and a trailing separator
- * is harmless. Several bare endpoints are not defined: the first one is used.
- */
-export function parseWindowsProxyServer(proxyValue: string): WindowsProxyServerParse {
-    const parts = proxyValue.split(/[;\s]+/).filter(part => part.length > 0);
-    if (!parts.some(part => part.includes('='))) {
-        const url = normalizeProxyEndpoint(parts[0]);
-        return url ? { http: url, https: url } : {};
-    }
-
-    const parsed: WindowsProxyServerParse = {};
-    for (const part of parts) {
-        const separator = part.indexOf('=');
-        if (separator === -1) {
-            continue;
-        }
-        const key = part.slice(0, separator).trim().toLowerCase();
-        const url = normalizeProxyEndpoint(part.slice(separator + 1));
-        if (!url) {
-            continue;
-        }
-        if (key === 'http') {
-            parsed.http = url;
-        } else if (key === 'https') {
-            parsed.https = url;
-        }
-    }
-    return parsed;
 }
 
 export function parseMacOSNetworkServices(stdout: string): string[] {

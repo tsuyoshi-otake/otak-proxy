@@ -120,6 +120,8 @@ export interface TargetOwnership {
     targetHost: TargetHost;
     owner: OwnershipOwner;
     publicFingerprint?: string;
+    /** Absent on legacy records, which fingerprinted both kinds of URL with the same key. */
+    hadCredentials?: boolean;
     secretAwareFingerprint?: string;
     fingerprintKeyRef?: string;
     previousUserPublicFingerprint?: string;

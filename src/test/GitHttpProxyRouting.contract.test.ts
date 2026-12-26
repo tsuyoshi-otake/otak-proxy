@@ -72,7 +72,7 @@ async function gitLsRemote(remote: string, gitconfig: string): Promise<void> {
 function listenHttp(role: 'origin' | 'proxy'): Promise<ListeningHttp> {
     const hits = emptyHits();
     const sockets = new Set<Duplex>();
-    const server = http.createServer((request, response) => {
+    const server = http.createServer((_request, response) => {
         hits.get += 1;
         if (role === 'proxy') {
             response.writeHead(407, { 'Proxy-Authenticate': 'Basic realm="otak-proxy-test"' });

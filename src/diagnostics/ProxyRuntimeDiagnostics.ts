@@ -12,7 +12,7 @@ import {
     RuntimeApplyState
 } from '../core/v3Types';
 import { ExecutionContextDetector } from './ExecutionContextDetector';
-import { CommandRunner, WindowsProxyDiagnostics } from './WindowsProxyDiagnostics';
+import { CommandRunner, WindowsProxyDiagnostics, WindowsProxyObservation } from './WindowsProxyDiagnostics';
 import { ProxySecretRedactor } from '../security/ProxySecretRedactor';
 import { LocalCredentialResolution, ProxyCredentialStore, splitProxyUrl } from '../security/ProxyCredentialStore';
 import { readV3Settings } from '../core/V3Settings';
@@ -24,7 +24,7 @@ import {
 } from '../utils/ProxyStateSanitizer';
 import { proxyApplyPlanUrls, resolveProxyApplyOptions } from '../core/ProxyApplyPlan';
 import { normalizeProxyForComparison } from '../utils/ProxyUrlIdentity';
-import { isPerSchemeProxy } from '../config/DetectedProxyValue';
+import { isPerSchemeProxy, normalizeProxyEndpoint } from '../config/DetectedProxyValue';
 import { splitCapabilityIssues, vscodeRemoteNotWritableIssue } from '../core/ProxyTargetCapability';
 import { asProxyDisabledUnsupportedAutoConfig, createUnsupportedAutoConfigIssue } from './unsupportedAutoConfig';
 import { buildConnectionTestObservation } from '../utils/ProxyTestFailure';
@@ -84,7 +84,7 @@ interface SlowDiagnosticsCache {
     workspaceHostKind: string;
     git?: DiagnosticPart;
     npm?: DiagnosticPart;
-    windows?: { observation: unknown; issues: ProxyIssue[] };
+    windows?: WindowsProxyObservation;
 }
 
 type NpmDiagnosticValues = {
@@ -100,6 +100,24 @@ const defaultCommandRunner: CommandRunner = async (command, args) => execFileAsy
     windowsHide: true
 });
 
+// These fields are known to contain an endpoint, including the scheme-less
+// token@host form. Free-text redaction cannot distinguish that from an email.
+// Keep only a verified authority, before constructing either evidence or cache.
+function publicEndpoint(value: string | undefined): string | undefined {
+    if (!value?.includes('@')) {
+        return value;
+    }
+    try {
+        const url = new URL(normalizeProxyEndpoint(value) ?? '');
+        if (url.hostname && (url.username || url.password) && url.origin !== 'null') {
+            return url.origin;
+        }
+    } catch {
+        // An unreadable credential-bearing value still counts as configured.
+    }
+    return '<redacted>';
+}
+
 function sanitizeConfigInspect(inspect: unknown): unknown {
     if (!inspect || typeof inspect !== 'object') {
         return inspect;
@@ -107,7 +125,8 @@ function sanitizeConfigInspect(inspect: unknown): unknown {
     const output: Record<string, unknown> = {};
     for (const key of ['defaultValue', 'globalValue', 'workspaceValue', 'workspaceFolderValue', 'defaultLanguageValue', 'globalLanguageValue', 'workspaceLanguageValue', 'workspaceFolderLanguageValue']) {
         if (key in inspect) {
-            output[key] = (inspect as Record<string, unknown>)[key];
+            const value = (inspect as Record<string, unknown>)[key];
+            output[key] = typeof value === 'string' ? publicEndpoint(value) : value;
         }
     }
     return output;
@@ -195,9 +214,12 @@ export class ProxyRuntimeDiagnostics {
             }));
         }
 
+        const proxyDisabled = this.expectsProxyDisabled(state);
         if (slowDiagnostics.windows) {
-            observations.windows = slowDiagnostics.windows.observation;
-            issues.push(...slowDiagnostics.windows.issues);
+            // Only cache the OS snapshot. A toggle changes whether a remaining
+            // WinHTTP proxy is relevant even when the snapshot hasn't expired.
+            observations.windows = slowDiagnostics.windows;
+            issues.push(...this.windowsDiagnostics.toIssues(slowDiagnostics.windows, proxyDisabled));
         } else if (executionContext.workspaceHostKind !== 'localWindows') {
             issues.push(this.issue('windows.diagnostics.unavailable', 'capabilityUnavailable', 'informational', 'windows', 'unavailable', {
                 source: 'executionContext',
@@ -215,10 +237,8 @@ export class ProxyRuntimeDiagnostics {
         }, executionContext.canWriteVSCodeUserSettings));
         issues.push(...this.collectSplitProxyIssues(state));
         issues.push(...this.collectUnsupportedAutoConfigFromState(state, issues));
-        // The Windows PAC/WPAD issues come from the state-independent slow
-        // cache, so the Off / Auto: OFF downgrade happens here, per run, on
-        // copies that leave the cached issues untouched (#93).
-        const reportedIssues = this.expectsProxyDisabled(state)
+        // Downgrade unsupported PAC/WPAD consistently across all sources (#93).
+        const reportedIssues = proxyDisabled
             ? issues.map(asProxyDisabledUnsupportedAutoConfig)
             : issues;
 
@@ -227,8 +247,21 @@ export class ProxyRuntimeDiagnostics {
             observations.connectionTest = connectionTest;
         }
 
-        const sanitizedIssues = this.redactor.redactValue(reportedIssues, knownSecrets);
-        const sanitizedObservations = this.redactor.redactValue(observations, knownSecrets);
+        // Issue codes, targets and actions are also the remediation protocol.
+        // A username such as "git" must never change those identifiers (#193).
+        const sanitizedIssues = reportedIssues.map(issue => ({
+            ...issue,
+            ...this.redactor.redactFields({
+                expectedSanitized: issue.expectedSanitized,
+                actualSanitized: issue.actualSanitized,
+                evidence: issue.evidence
+            }, knownSecrets),
+            // PAC fingerprints may also include the observed PAC URL.
+            fingerprint: issue.fingerprint.includes('://')
+                ? this.redactor.redactString(issue.fingerprint, knownSecrets)
+                : issue.fingerprint
+        }));
+        const sanitizedObservations = this.redactor.redactFields(observations, knownSecrets);
         const highest = getHighestPriorityIssue(sanitizedIssues);
 
         const runtimeState = deriveRuntimeApplyStateFromProxyState(state, reportedIssues);
@@ -237,7 +270,7 @@ export class ProxyRuntimeDiagnostics {
             generatedAt: new Date().toISOString(),
             runtimeState,
             recordedRuntimeState: deriveRuntimeApplyStateFromProxyState(state),
-            desired: { mode: state.mode, proxyEnabled: !this.expectsProxyDisabled(state) },
+            desired: { mode: state.mode, proxyEnabled: !proxyDisabled },
             converged: runtimeState === 'applied',
             executionContext,
             issueCount: sanitizedIssues.length,
@@ -332,11 +365,7 @@ export class ProxyRuntimeDiagnostics {
         }
 
         if (executionContext.canReadWindowsRegistry) {
-            const observation = await this.windowsDiagnostics.observe();
-            cache.windows = {
-                observation,
-                issues: this.windowsDiagnostics.toIssues(observation)
-            };
+            cache.windows = await this.windowsDiagnostics.observe();
         }
 
         this.slowCache = cache;
@@ -345,10 +374,12 @@ export class ProxyRuntimeDiagnostics {
 
     private collectVSCodeDiagnostics(): { observation: Record<string, unknown>; issues: ProxyIssue[] } {
         const config = vscode.workspace.getConfiguration('http');
-        const proxy = config.get<string>('proxy');
+        const proxy = publicEndpoint(config.get<string>('proxy'));
         const proxySupport = config.get<string>('proxySupport');
         const noProxy = config.get<string[]>('noProxy');
-        const argvProxyFlags = process.argv.filter(arg => /--(?:proxy-server|proxy-pac-url|no-proxy-server|proxy-bypass-list)/.test(arg));
+        const argvProxyFlags = process.argv
+            .filter(arg => /--(?:proxy-server|proxy-pac-url|no-proxy-server|proxy-bypass-list)/.test(arg))
+            .map(arg => arg.includes('@') ? '<redacted>' : arg);
         const issues: ProxyIssue[] = [];
 
         if (proxy && proxySupport === 'off') {
@@ -374,7 +405,7 @@ export class ProxyRuntimeDiagnostics {
             observation: {
                 proxy,
                 proxySupport,
-                noProxy,
+                noProxy: Array.isArray(noProxy) ? noProxy.map(publicEndpoint) : undefined,
                 proxyInspect: sanitizeConfigInspect(config.inspect<string>('proxy')),
                 proxySupportInspect: sanitizeConfigInspect(config.inspect<string>('proxySupport'))
             },
@@ -386,7 +417,7 @@ export class ProxyRuntimeDiagnostics {
         const inheritedEnv = Object.fromEntries(
             PROXY_ENV_NAMES
                 .filter(name => process.env[name])
-                .map(name => [name, process.env[name]])
+                .map(name => [name, publicEndpoint(process.env[name])])
         );
         const collection = (this.context as Partial<vscode.ExtensionContext>).environmentVariableCollection;
         const mutators: Record<string, unknown> = {};
@@ -395,7 +426,7 @@ export class ProxyRuntimeDiagnostics {
                 if (PROXY_ENV_NAMES.includes(variable)) {
                     mutators[variable] = {
                         type: mutator.type,
-                        value: mutator.value,
+                        value: publicEndpoint(mutator.value),
                         options: mutator.options
                     };
                 }
@@ -448,9 +479,10 @@ export class ProxyRuntimeDiagnostics {
             this.readGitConfig(['config', '--global', '--get', 'https.proxy']),
             this.readGitConfig(['config', '--get-regexp', '^(remote\\..*\\.proxy|http\\..*\\.proxy)$'])
         ]);
-        observation.httpProxy = httpProxy.value;
-        observation.legacyHttpsProxy = httpsProxy.value;
-        observation.overrides = overrides.value;
+        observation.httpProxy = publicEndpoint(httpProxy.value);
+        observation.legacyHttpsProxy = publicEndpoint(httpsProxy.value);
+        // A regexp result may contain several values and a URL in the key.
+        observation.overrides = overrides.value?.includes('@') ? '<redacted>' : overrides.value;
         observation.routingKey = 'http.proxy';
         observation.routingCapability = 'lossy-single-http.proxy';
         observation.httpsProxyWritten = false;
@@ -466,7 +498,7 @@ export class ProxyRuntimeDiagnostics {
                 source: 'git config',
                 capability: 'unsupported',
                 evidence: {
-                    legacyHttpsProxy: httpsProxy.value,
+                    legacyHttpsProxy: observation.legacyHttpsProxy,
                     routingRole: 'non-routing',
                     gitRoutingKey: 'http.proxy',
                     httpsProxyWritten: false
@@ -477,7 +509,7 @@ export class ProxyRuntimeDiagnostics {
             issues.push(this.issue('git.effectiveOverride', 'externalOverride', 'informational', 'git.override', 'workspaceHost', {
                 source: 'git config',
                 capability: 'readOnly',
-                evidence: { overrides: overrides.value }
+                evidence: { overrides: observation.overrides }
             }));
         }
 
@@ -486,10 +518,10 @@ export class ProxyRuntimeDiagnostics {
 
     private async collectNpmDiagnostics(): Promise<{ observation: Record<string, unknown>; issues: ProxyIssue[] }> {
         const { values, readFailed } = await this.readNpmConfigValues();
-        const proxy = normalizeNpmValue(values.proxy);
-        const httpsProxy = normalizeNpmValue(values['https-proxy']);
-        const noproxy = normalizeNpmValue(values.noproxy);
-        const registry = normalizeNpmValue(values.registry);
+        const proxy = publicEndpoint(normalizeNpmValue(values.proxy));
+        const httpsProxy = publicEndpoint(normalizeNpmValue(values['https-proxy']));
+        const noproxy = publicEndpoint(normalizeNpmValue(values.noproxy));
+        const registry = publicEndpoint(normalizeNpmValue(values.registry));
         // A failed read (timeout, missing npm, unparsable output) must not look
         // like "proxy unset" to the convergence checks (#93, same rule as #16).
         const observation = { proxy, httpsProxy, noproxy, registry, readFailed };

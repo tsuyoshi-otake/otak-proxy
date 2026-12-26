@@ -11,3 +11,7 @@
 - `[ownership]` 複数ツールを並行更新する場合は、同じ適用処理で保存に成功した所有権の差分を次の保存に引き継ぐ。VS Code で先に保存した設定の記録が後続の保存時に失われ、Off がその設定を外部の値と判定する事例があった。削除時は現在値との照合を維持する。検証は `ProxyApplier.parallel.test.ts` の遅延読み取りと、自動復旧後の全設定解除（#174）。
 - `[toggle/sync]` Off の検証では適用前の検出・設定書き込み・監視開始時の検出を別々に保留し、同期の Off を挟む。読み取り中は即時に Off、書き込み中は完了後に所有権を確認して解除する。再有効化は旧 URL、キャンセル済みの検出、検出の保存競合を区別する。検証は `ToggleProxyCommand.cancellation.test.ts` と隔離した VS Code 1.106.3 の `http.proxy` 読み返し（#176）。
 - `[fallback]` 待機中の再試行は直接接続・PAC・WPAD の各経路で、拒否・DNS 失敗・407 応答を順に与え、通知の種類と復旧後の次回予定消去まで検証する。確認を実行したことと待機を継続することは別の判定。検証は `ProxyMonitor.noSystemProxyTest.test.ts` と `AutoOffFallback.flow.test.ts`（#176）。
+- `[WinHTTP]` Windows の固定プロキシはスキームとパスワードの区切りがない `token@host:port` でも認証情報を含む。汎用の文字列マスクだけに頼らず、診断のキャッシュ前に HTTP・HTTPS ごとに公開 URL へ変換する。検出用の値とは分ける。検証は `WinHttpFallback.test.ts` の分割設定と `ProxyRuntimeDiagnostics.test.ts` の同時診断（#192）。
+- `[VSIX]` PowerShell で `npm.ps1` が `npm run package:vsix -- --out` の出力先をバージョンとして渡す場合は、ローカルの `.\node_modules\.bin\vsce.cmd package --out $vsix` を使う。生成した VSIX の展開と不可視文字検査まで確認済み（#192）。
+- `[credentials]` 同一接続先の手動認証情報を更新したら、フォールバックや履歴に残る旧値が再保存されないことを、別の状態保存と再読み込みを挟んで確認する。SecretStorage への書き込み失敗時に参照が返らない場合もコマンドは失敗扱いとする。検証は `ConfigureUrlCommand.test.ts`（#193）。
+- `[sync]` 登録中の無効化でも同期を停止する。再有効化では旧登録の解除を待ち、読み込みの完了時に開始時と同じセッションか確認してから配信する。検証は `SyncRuntimeEnable.test.ts` の登録・初回読み込み・再有効化の各経路（#193）。

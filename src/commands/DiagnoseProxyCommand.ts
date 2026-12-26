@@ -43,6 +43,12 @@ function issueReasonKey(issue: ProxyIssue): string | undefined {
             return 'diagnose.reason.windowsUnavailable';
         case 'windows.winhttp.parseUnavailable':
             return 'diagnose.reason.winhttpParseUnavailable';
+        case 'windows.winhttp.unavailable':
+            return 'diagnose.reason.winhttpUnavailable';
+        case 'windows.winhttp.mismatch':
+            return 'diagnose.reason.winhttpMismatch';
+        case 'windows.winhttp.residual':
+            return 'diagnose.reason.winhttpResidual';
         case 'windows.wininet.pac':
             return 'diagnose.reason.wininetPac';
         case 'windows.wininet.wpad':

@@ -53,10 +53,35 @@ async function ownedStore(): Promise<{ ownership: TargetOwnershipStore; secrets:
 }
 
 suite('TargetOwnershipStore.inspectOwnership verdicts (#108)', () => {
-    test('a record that matches the observed value is owned', async () => {
+    test('removing credentials is an external change even with an identical public URL (#193)', async () => {
         const { ownership } = await ownedStore();
         assert.strictEqual(await ownership.inspectOwnership(SNAPSHOT.targetId, URL, true), 'owned');
-        assert.strictEqual(await ownership.inspectOwnership(SNAPSHOT.targetId, PUBLIC_URL, false), 'owned');
+        assert.strictEqual(await ownership.inspectOwnership(SNAPSHOT.targetId, PUBLIC_URL, false), 'external');
+    });
+
+    test('losing the HMAC key never makes a stripped URL owned (#193)', async () => {
+        const { ownership, secrets } = await ownedStore();
+        secrets.clear();
+        assert.strictEqual(await ownership.inspectOwnership(SNAPSHOT.targetId, PUBLIC_URL, false), 'external');
+    });
+
+    test('a pre-#193 fingerprint distinguishes a public write from a stripped credentialed write', async () => {
+        for (const original of [PUBLIC_URL, URL]) {
+            const { ownership, secrets } = emptyStore();
+            const credentials = new ProxyCredentialStore(createSecrets(secrets));
+            await ownership.update({
+                ...SNAPSHOT,
+                owner: 'otakProxy',
+                publicFingerprint: publicFingerprint(PUBLIC_URL),
+                secretAwareFingerprint: await credentials.computeSecretAwareFingerprint(original)
+            });
+            assert.strictEqual(
+                await ownership.inspectOwnership(SNAPSHOT.targetId, PUBLIC_URL, false),
+                original === PUBLIC_URL ? 'owned' : 'external'
+            );
+            secrets.clear();
+            assert.strictEqual(await ownership.inspectOwnership(SNAPSHOT.targetId, PUBLIC_URL, false), 'unverifiable');
+        }
     });
 
     test('a target with no record is external', async () => {
@@ -109,7 +134,8 @@ suite('TargetOwnershipStore.inspectOwnership verdicts (#108)', () => {
     });
 
     test('a credential-free value is judged by its public fingerprint when the HMAC key is gone', async () => {
-        const { ownership, secrets } = await ownedStore();
+        const { ownership, secrets } = emptyStore();
+        await ownership.bootstrapFromSnapshot(PUBLIC_URL, [{ ...SNAPSHOT, value: PUBLIC_URL }], PUBLIC_URL);
         secrets.clear();
         assert.strictEqual(await ownership.inspectOwnership(SNAPSHOT.targetId, PUBLIC_URL, false), 'owned');
         assert.strictEqual(

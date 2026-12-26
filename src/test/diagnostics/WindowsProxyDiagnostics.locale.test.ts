@@ -4,6 +4,7 @@ import {
     WindowsProxyDiagnostics,
     parseWinHttpRegistryBinary
 } from '../../diagnostics/WindowsProxyDiagnostics';
+import { detectWindowsProxy } from '../../config/PlatformProxyDetection';
 
 /**
  * Regression for the v3 post-release review finding (#11): netsh text parsing
@@ -92,6 +93,64 @@ suite('WindowsProxyDiagnostics registry binary parsing (locale-independent)', ()
 });
 
 suite('WindowsProxyDiagnostics.observe locale independence', () => {
+    test('a single registry route stays unknown even if netsh would report direct access (#193)', async () => {
+        for (const route of ['http=one.example:8080', 'https=two.example:8443']) {
+            const commands: string[] = [];
+            const runner: CommandRunner = async (command, args) => {
+                commands.push(command);
+                const stdout = command === 'netsh' ? 'Direct access (no proxy server).'
+                    : args.includes('WinHttpSettings') ? regQueryOutput('WinHttpSettings', buildWinHttpBinary(route, null))
+                        : 'ProxyEnable REG_DWORD 0x0';
+                return { stdout, stderr: '' };
+            };
+            const detection = await detectWindowsProxy(runner);
+            assert.strictEqual(detection.kind, 'unknown');
+            assert.strictEqual(detection.proxyUrl, null);
+            const diagnostics = new WindowsProxyDiagnostics(runner, 'win32');
+            assert.strictEqual((await diagnostics.observe()).winHttpParseStatus, 'parseUnavailable');
+            assert.ok(!commands.includes('netsh'));
+        }
+    });
+
+    test('Windows detection and diagnostics read the same split settings, without invoking netsh (#192)', async () => {
+        const proxy = 'http=one.example:8080;https=two.example:8443';
+        const bypass = '<local>;*.example';
+        const commands: string[] = [];
+        const runner: CommandRunner = async (command, args) => {
+            commands.push([command, ...args].join(' '));
+            const stdout = args.includes('WinHttpSettings')
+                ? regQueryOutput('WinHttpSettings', buildWinHttpBinary(proxy, bypass))
+                : '    ProxyEnable    REG_DWORD    0x0\r\n    ProxyServer    REG_SZ    old.example:9999\r\n';
+            return { stdout, stderr: '' };
+        };
+        const result = await detectWindowsProxy(runner);
+        assert.deepStrictEqual(result, {
+            source: 'windows', kind: 'perSchemeProxy', capability: 'supported',
+            proxyUrl: 'http://one.example:8080', httpUrl: 'http://one.example:8080',
+            httpsUrl: 'http://two.example:8443', bypass
+        });
+        assert.strictEqual(commands.length, 2);
+        assert.match(commands[1], /^reg query HKLM\\.*\\Connections \/v WinHttpSettings$/);
+
+        const diagnostics = new WindowsProxyDiagnostics(runner, 'win32');
+        const observation = await diagnostics.observe();
+        assert.strictEqual(observation.winHttpProxy, proxy);
+        assert.strictEqual(observation.winHttpBypass, bypass);
+        assert.deepStrictEqual(diagnostics.toIssues(observation), []);
+        assert.ok(commands.every(command => command.startsWith('reg query ')));
+    });
+
+    test('a stale named proxy with only the direct flag cannot become an active proxy (#192)', async () => {
+        const stored = Buffer.from(buildWinHttpBinary('old.example:8080', null), 'hex');
+        stored.writeUInt32LE(1, 8);
+        const runner: CommandRunner = async (command, args) => {
+            const stdout = command === 'netsh' ? 'Direct access (no proxy server).'
+                : args.includes('WinHttpSettings') ? regQueryOutput('WinHttpSettings', stored.toString('hex')) : '';
+            return { stdout, stderr: '' };
+        };
+        assert.strictEqual((await detectWindowsProxy(runner)).kind, 'direct');
+    });
+
     test('reads WinHTTP proxy from the registry even when netsh output is a foreign locale', async function () {
         const hex = buildWinHttpBinary('proxy.example.com:8080', '<local>');
         const runner: CommandRunner = async (command, args) => {

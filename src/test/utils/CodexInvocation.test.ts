@@ -56,16 +56,16 @@ suite('CodexInvocation (#181)', () => {
     ];
     for (const [name, run, expected] of answers) {
         test(`${name} means ${expected ? 'running' : 'nothing to restart'}`, async () => {
-            add('codex.exe');
+            const executable = add('codex.exe');
             const calls: unknown[][] = [];
             const running = await isCodexServerRunning(signal, {
                 isWindows: true, env: env(), run: (command, args, options) => {
-                    calls.push([args, options.cwd, options.windowsHide]);
+                    calls.push([command, args, options.cwd, options.windowsHide]);
                     return run();
                 }
             });
             assert.strictEqual(running, expected);
-            assert.deepStrictEqual(calls, [[ARGS, os.homedir(), true]]);
+            assert.deepStrictEqual(calls, [[executable, ARGS, os.homedir(), true]]);
         });
     }
 });

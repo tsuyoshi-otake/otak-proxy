@@ -28,6 +28,12 @@ export function buildDetectedProxyValue(input: {
         };
     }
 
+    // Windows expands bare servers into both fields while parsing. Just one
+    // field here therefore means an explicit per-protocol restriction (#193).
+    if (input.source === 'windows' && (!httpUrl || !httpsUrl)) {
+        return unknownDetection();
+    }
+
     if (!httpUrl || !httpsUrl || httpUrl === httpsUrl) {
         const proxyUrl = httpUrl ?? httpsUrl!;
         return {

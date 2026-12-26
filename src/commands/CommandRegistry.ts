@@ -226,7 +226,13 @@ export class CommandRegistry {
     private registerConfigChangeListener(context: vscode.ExtensionContext): void {
         const disposable = vscode.workspace.onDidChangeConfiguration(async e => {
             if (e.affectsConfiguration('otakProxy.proxyUrl')) {
-                await this.handleProxyUrlChange();
+                try {
+                    await this.handleProxyUrlChange();
+                } catch {
+                    // The settings event has no caller to observe a rejected save.
+                    // Do not include the setting or raw storage error in a notice.
+                    this.commandContext.userNotifier.showError('error.configureUrlFailed');
+                }
             }
 
             if (e.affectsConfiguration('otakProxy.pollingInterval')) {

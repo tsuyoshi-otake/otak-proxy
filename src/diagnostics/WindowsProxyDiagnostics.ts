@@ -3,15 +3,16 @@ import { promisify } from 'util';
 import { ProxyIssue } from '../core/v3Types';
 import { createUnsupportedAutoConfigIssue } from './unsupportedAutoConfig';
 import { parseRegValue, dwordIsEnabled } from '../utils/WindowsRegistryValue';
+import { readWinHttpProxy, parseWindowsProxyServer, usableWindowsRoutes, type WinHttpObservation } from '../config/WindowsProxySettings';
+import { normalizeProxyForComparison, toPublicProxyHref } from '../utils/ProxyUrlIdentity';
+
+export { extractWinHttpSettingsHex, parseWinHttpRegistryBinary, parseWinHttpShowProxy } from '../config/WindowsProxySettings';
 
 const execFileAsync = promisify(execFile);
 
 export type CommandRunner = (command: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
 
-export interface WindowsProxyObservation {
-    winHttpProxy?: string | null;
-    winHttpBypass?: string | null;
-    winHttpParseStatus: 'parsed' | 'parseUnavailable' | 'unavailable';
+export interface WindowsProxyObservation extends WinHttpObservation {
     winInetProxyEnable?: boolean;
     winInetProxyServer?: string;
     winInetAutoConfigUrl?: string;
@@ -25,105 +26,62 @@ const DEFAULT_RUNNER: CommandRunner = async (command, args) => execFileAsync(com
     windowsHide: true
 });
 
-type WinHttpParse = Pick<WindowsProxyObservation, 'winHttpProxy' | 'winHttpBypass' | 'winHttpParseStatus'>;
-
-/**
- * Extracts the raw hex payload of the `WinHttpSettings` REG_BINARY value from
- * `reg query` output. Returns undefined when the value is absent.
- */
-export function extractWinHttpSettingsHex(regQueryStdout: string): string | undefined {
-    const match = regQueryStdout.match(/\bWinHttpSettings\s+REG_BINARY\s+([0-9A-Fa-f]+)/i);
-    return match?.[1];
+function bypassEntries(value?: string | null): Set<string> {
+    return new Set((value ?? '').toLowerCase().split(/[;\s]+/).filter(Boolean));
 }
 
-/**
- * Parses the `WinHttpSettings` registry binary. This is the locale-independent
- * source of truth (unlike `netsh winhttp show proxy`, whose text is localized).
- *
- * Layout (little-endian): version(4) counter(4) flags(4)
- *   cchProxy(4) proxy[cchProxy] cchBypass(4) bypass[cchBypass]
- * flags 0x01 = direct access; the 0x02 bit is set when a named proxy is stored.
- * We derive proxy/bypass structurally from the length fields so we do not depend
- * on the exact flag encoding.
- *
- * Returns undefined when the payload is too short or internally inconsistent, so
- * the caller can fall back to best-effort netsh parsing.
- */
-export function parseWinHttpRegistryBinary(hex: string): WinHttpParse | undefined {
-    const clean = hex.replace(/[^0-9a-fA-F]/g, '');
-    if (clean.length < 24 || clean.length % 2 !== 0) {
-        // Need at least version + counter + flags (12 bytes) to be meaningful.
-        return undefined;
+// A bare token@host has no URL scheme or password delimiter. Remove userinfo
+// before caching observations, while detection keeps using the original data.
+function publicServer(server: string): string {
+    if (!server.includes('@')) {
+        return server;
     }
-    const bytes = Buffer.from(clean, 'hex');
-    const readDword = (offset: number): number | undefined =>
-        offset + 4 <= bytes.length ? bytes.readUInt32LE(offset) : undefined;
-    const readString = (offset: number, length: number): string | undefined => {
-        if (length < 0 || offset + length > bytes.length) {
-            return undefined;
+    const routes = usableWindowsRoutes(server);
+    if (!routes) {
+        return '<redacted>';
+    }
+    const endpoints: string[] = [];
+    for (const [scheme, endpoint] of Object.entries(routes)) {
+        const href = toPublicProxyHref(endpoint);
+        if (!href || new URL(href).origin !== href.replace(/\/$/, '')) {
+            return '<redacted>';
         }
-        // latin1 preserves every byte (ascii would strip the high bit); proxy
-        // hosts are ASCII/punycode in practice, but fidelity is safer downstream.
-        return bytes.toString('latin1', offset, offset + length);
-    };
+        endpoints.push(`${scheme}=${href}`);
+    }
+    return endpoints.join(';') || '<redacted>';
+}
 
-    let offset = 12; // skip version + counter + flags
-    const cchProxy = readDword(offset);
-    if (cchProxy === undefined) {
-        return undefined;
+/** Compare active routes, ignoring userinfo, endpoint spelling and bypass order. */
+function differentRoutes(observation: WindowsProxyObservation): boolean {
+    if (!observation.winInetProxyEnable || !observation.winInetProxyServer || !observation.winHttpProxy) {
+        return false;
     }
-    offset += 4;
-    let winHttpProxy: string | null = null;
-    if (cchProxy > 0) {
-        const proxy = readString(offset, cchProxy);
-        if (proxy === undefined) {
-            return undefined;
-        }
-        winHttpProxy = proxy;
-        offset += cchProxy;
-    }
+    const inet = parseWindowsProxyServer(observation.winInetProxyServer);
+    const http = parseWindowsProxyServer(observation.winHttpProxy);
+    const inetBypass = bypassEntries(observation.winInetProxyOverride);
+    const httpBypass = bypassEntries(observation.winHttpBypass);
+    return normalizeProxyForComparison(inet.http ?? '') !== normalizeProxyForComparison(http.http ?? '')
+        || normalizeProxyForComparison(inet.https ?? '') !== normalizeProxyForComparison(http.https ?? '')
+        || inetBypass.size !== httpBypass.size
+        || [...inetBypass].some(entry => !httpBypass.has(entry));
+}
 
-    // A well-formed WinHttpSettings always carries the bypass-length DWORD (even
-    // 0). Its absence means the payload is truncated, so reject it and let the
-    // caller fall back to netsh rather than mislabel garbage as 'parsed'.
-    const cchBypass = readDword(offset);
-    if (cchBypass === undefined) {
-        return undefined;
-    }
-    offset += 4;
-    let winHttpBypass: string | null = null;
-    if (cchBypass > 0) {
-        const bypass = readString(offset, cchBypass);
-        if (bypass === undefined) {
-            return undefined;
-        }
-        winHttpBypass = bypass;
-    }
-
+function winHttpIssue(reason: 'unavailable' | 'parseUnavailable' | 'mismatch' | 'residual'): ProxyIssue {
+    const id = `windows.winhttp.${reason}`;
+    const failed = reason === 'unavailable' || reason === 'parseUnavailable';
     return {
-        winHttpProxy: winHttpProxy && winHttpProxy.length > 0 ? winHttpProxy : null,
-        winHttpBypass: winHttpBypass && winHttpBypass.length > 0 ? winHttpBypass : null,
-        winHttpParseStatus: 'parsed'
+        id,
+        fingerprint: id,
+        category: failed ? 'capabilityUnavailable' : 'externalOverride',
+        impact: failed ? 'informational' : 'advisoryResidualRisk',
+        targetId: 'windows.winhttp',
+        targetHost: 'windowsHost',
+        source: failed ? 'netsh' : 'windows',
+        capability: reason === 'parseUnavailable' ? 'parseUnavailable' : failed ? 'unsupported' : 'readOnly',
+        autoAction: 'none',
+        userAction: 'showDetails',
+        evidence: { reason }
     };
-}
-
-export function parseWinHttpShowProxy(output: string): Pick<WindowsProxyObservation, 'winHttpProxy' | 'winHttpBypass' | 'winHttpParseStatus'> {
-    const normalized = output.replace(/\r/g, '');
-    if (/Direct access|直接アクセス|プロキシ サーバーなし|プロキシなし/i.test(normalized)) {
-        return { winHttpProxy: null, winHttpBypass: null, winHttpParseStatus: 'parsed' };
-    }
-
-    const proxyMatch = normalized.match(/(?:Proxy Server\(s\)|プロキシ サーバー)\s*:\s*(.+)/i);
-    const bypassMatch = normalized.match(/(?:Bypass List|バイパス一覧|バイパス リスト)\s*:\s*(.+)/i);
-    if (proxyMatch?.[1]) {
-        return {
-            winHttpProxy: proxyMatch[1].trim(),
-            winHttpBypass: bypassMatch?.[1]?.trim(),
-            winHttpParseStatus: 'parsed'
-        };
-    }
-
-    return { winHttpProxy: undefined, winHttpBypass: undefined, winHttpParseStatus: 'parseUnavailable' };
 }
 
 export class WindowsProxyDiagnostics {
@@ -139,29 +97,33 @@ export class WindowsProxyDiagnostics {
         }
 
         const [winHttp, winInet] = await Promise.all([
-            this.observeWinHttp(),
+            readWinHttpProxy(this.runner),
             this.observeWinInet()
         ]);
 
+        if (winHttp.winHttpProxy) {
+            winHttp.winHttpProxy = publicServer(winHttp.winHttpProxy);
+        }
+        if (winHttp.winHttpBypass?.includes('@')) {
+            winHttp.winHttpBypass = '<redacted>';
+        }
+        if (winInet.winInetProxyServer) {
+            winInet.winInetProxyServer = publicServer(winInet.winInetProxyServer);
+        }
         return { ...winHttp, ...winInet };
     }
 
-    toIssues(observation: WindowsProxyObservation): ProxyIssue[] {
+    toIssues(observation: WindowsProxyObservation, proxyDisabled = false): ProxyIssue[] {
         const issues: ProxyIssue[] = [];
-        if (observation.winHttpParseStatus === 'parseUnavailable') {
-            issues.push({
-                id: 'windows.winhttp.parseUnavailable',
-                fingerprint: 'windows.winhttp.parseUnavailable',
-                category: 'capabilityUnavailable',
-                impact: 'informational',
-                targetId: 'windows.winhttp',
-                targetHost: 'windowsHost',
-                source: 'netsh',
-                capability: 'parseUnavailable',
-                autoAction: 'none',
-                userAction: 'showDetails',
-                evidence: { message: 'WinHTTP proxy output could not be parsed safely' }
-            });
+        if (observation.winHttpParseStatus !== 'parsed') {
+            issues.push(winHttpIssue(observation.winHttpParseStatus));
+        } else {
+            if (differentRoutes(observation)) {
+                issues.push(winHttpIssue('mismatch'));
+            }
+            if (proxyDisabled && observation.winHttpProxy) {
+                issues.push(winHttpIssue('residual'));
+            }
         }
 
         if (observation.winInetAutoConfigUrl) {
@@ -188,43 +150,8 @@ export class WindowsProxyDiagnostics {
         return issues;
     }
 
-    private async observeWinHttp(): Promise<Pick<WindowsProxyObservation, 'winHttpProxy' | 'winHttpBypass' | 'winHttpParseStatus'>> {
-        // Primary: the locale-independent registry binary. netsh's text output is
-        // localized, so on non-en/ja Windows it never parsed (issue #11).
-        const fromRegistry = await this.observeWinHttpFromRegistry();
-        if (fromRegistry) {
-            return fromRegistry;
-        }
-
-        // Best-effort fallback: netsh text parsing (only reliable on en/ja).
-        try {
-            const { stdout } = await this.runner('netsh', ['winhttp', 'show', 'proxy']);
-            return parseWinHttpShowProxy(stdout);
-        } catch {
-            return { winHttpParseStatus: 'unavailable' };
-        }
-    }
-
-    private async observeWinHttpFromRegistry(): Promise<Pick<WindowsProxyObservation, 'winHttpProxy' | 'winHttpBypass' | 'winHttpParseStatus'> | undefined> {
-        try {
-            const { stdout } = await this.runner('reg', [
-                'query',
-                'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\\Connections',
-                '/v',
-                'WinHttpSettings'
-            ]);
-            const hex = extractWinHttpSettingsHex(stdout);
-            if (!hex) {
-                return undefined;
-            }
-            return parseWinHttpRegistryBinary(hex);
-        } catch {
-            return undefined;
-        }
-    }
-
     private async observeWinInet(): Promise<Partial<WindowsProxyObservation>> {
-        // Query only the 4 values we need, individually, rather than dumping the
+        // Query only the 5 values we need, individually, rather than dumping the
         // whole Internet Settings key with `/v *` — that key holds many unrelated
         // values which future debug logging of the raw output could expose (#16).
         const key = 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings';
@@ -238,8 +165,8 @@ export class WindowsProxyDiagnostics {
         return {
             winInetProxyEnable: proxyEnable !== undefined ? dwordIsEnabled(proxyEnable) : undefined,
             winInetProxyServer: proxyServer,
-            winInetAutoConfigUrl: autoConfigUrl,
-            winInetProxyOverride: proxyOverride,
+            winInetAutoConfigUrl: autoConfigUrl?.includes('@') ? '<redacted>' : autoConfigUrl,
+            winInetProxyOverride: proxyOverride?.includes('@') ? '<redacted>' : proxyOverride,
             winInetAutoDetect: autoDetect !== undefined ? dwordIsEnabled(autoDetect) : undefined
         };
     }

@@ -81,11 +81,11 @@ suite('PlatformProxyDetection Auto-config (#58)', () => {
             assert.strictEqual(result.issue, undefined);
         });
 
-        test('ProxyEnable=0 without AutoConfigURL or AutoDetect is none', async () => {
-            const exec: CommandExecutor = async () => ({
-                stdout: windowsInternetSettings({
-                    ProxyEnable: 'REG_DWORD    0x0'
-                }),
+        test('ProxyEnable=0 without AutoConfigURL, AutoDetect or a WinHTTP proxy is none', async () => {
+            const exec: CommandExecutor = async (_command, args) => ({
+                stdout: args.includes('WinHttpSettings')
+                    ? '    WinHttpSettings    REG_BINARY    2800000000000000010000000000000000000000'
+                    : windowsInternetSettings({ ProxyEnable: 'REG_DWORD    0x0' }),
                 stderr: ''
             });
 

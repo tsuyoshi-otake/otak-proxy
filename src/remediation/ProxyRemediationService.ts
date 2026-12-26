@@ -11,7 +11,7 @@ import { ProxyState } from '../core/types';
 import { getHighestPriorityIssue, ProxyIssue } from '../core/v3Types';
 import { readV3Settings, V3Settings } from '../core/V3Settings';
 import { ProxySecretRedactor } from '../security/ProxySecretRedactor';
-import { hasProxyCredentials, removeProxyCredentials } from '../utils/ProxyStateSanitizer';
+import { removeProxyCredentials } from '../utils/ProxyStateSanitizer';
 import { Logger } from '../utils/Logger';
 import { ApplyLockRequest, ApplyLockService } from './ApplyLockService';
 import { FlapTracker, FlapTrackerSettings } from './FlapTracker';
@@ -293,7 +293,7 @@ export class ProxyRemediationService {
         let retrySuppressed = false;
         const fingerprint = this.applyFailureFingerprint(proxyUrl, enabled, applyResult);
 
-        if (!applyResult.success && this.canRetry(settings, options, applyResult)) {
+        if (!applyResult.success && this.canRetry(settings, applyResult)) {
             const decision = await this.flapTracker.recordAttempt(fingerprint, flapSettings(settings));
             if (decision.allowed) {
                 retryAttempted = true;
@@ -310,10 +310,10 @@ export class ProxyRemediationService {
         // and actual retries still need a fresh convergence observation.
         const refreshDiagnostics = applyResult.success || retryAttempted;
         let diagnosticReport = await this.runDiagnosticsIfEnabled(settings, refreshDiagnostics);
-        const convergenceRetry = await this.retryOnceForConvergenceIssue(
+        // A transport failure and a mismatch consume the same single retry.
+        const convergenceRetry = retryAttempted ? undefined : await this.retryOnceForConvergenceIssue(
             proxyUrl,
             enabled,
-            options,
             applyOptions,
             applyDetailed,
             settings,
@@ -323,8 +323,8 @@ export class ProxyRemediationService {
         if (convergenceRetry) {
             applyResult = convergenceRetry.applyResult;
             diagnosticReport = convergenceRetry.diagnosticReport;
-            retryAttempted = retryAttempted || convergenceRetry.retryAttempted;
-            retrySuppressed = retrySuppressed || convergenceRetry.retrySuppressed;
+            retryAttempted = convergenceRetry.retryAttempted;
+            retrySuppressed = convergenceRetry.retrySuppressed;
         }
 
         const convergenceIssue = this.getRetryableConvergenceIssue(diagnosticReport);
@@ -367,7 +367,6 @@ export class ProxyRemediationService {
 
     private canRetry(
         settings: V3Settings,
-        options: SafeProxyApplyOptions,
         applyResult: ProxyApplyDetailedResult
     ): boolean {
         return settings.automaticRemediationEnabled &&
@@ -385,7 +384,6 @@ export class ProxyRemediationService {
     private async retryOnceForConvergenceIssue(
         proxyUrl: string,
         enabled: boolean,
-        options: SafeProxyApplyOptions,
         applyOptions: ProxyApplyOptions,
         applyDetailed: ProxyApplyDetailedDelegate,
         settings: V3Settings,
@@ -393,7 +391,7 @@ export class ProxyRemediationService {
         diagnosticReport: ProxyDiagnosticReport | undefined
     ): Promise<ConvergenceRetryResult | undefined> {
         const issue = this.getRetryableConvergenceIssue(diagnosticReport);
-        if (!issue || !this.canRetryConvergence(settings, options, applyResult)) {
+        if (!issue || !this.canRetryConvergence(settings, applyResult)) {
             return undefined;
         }
 
@@ -447,7 +445,6 @@ export class ProxyRemediationService {
 
     private canRetryConvergence(
         settings: V3Settings,
-        options: SafeProxyApplyOptions,
         applyResult: ProxyApplyDetailedResult
     ): boolean {
         return settings.automaticRemediationEnabled &&

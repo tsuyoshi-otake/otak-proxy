@@ -160,6 +160,7 @@ class FakeTerminalManager {
     value: string | null = null;
     unsetCount = 0;
     async setProxy(url: string) { this.value = url; return { success: true }; }
+    async setProxyByScheme(httpUrl: string) { return this.setProxy(httpUrl); }
     async unsetProxy() { this.unsetCount++; this.value = null; return { success: true }; }
 }
 
@@ -296,6 +297,21 @@ suite('Ownership-safe proxy disable integration', () => {
             assert.deepStrictEqual(calls.warnings, []);
             assert.deepStrictEqual(calls.successes, ['message.proxyDisabled']);
         });
+
+        test('Off preserves a Git proxy whose credentials were removed by the user (#193)', async () => {
+            const targets = createTargets();
+            const applier = createApplier(targets, createOwnershipStore());
+            assert.ok(await applier.applyProxy(CREDENTIALED, true, { silent: true }));
+            const replacement = 'http://proxy.example.com:8080/';
+            targets.git.values['http.proxy'] = replacement;
+
+            const disabled = await applier.disableProxyDetailed({ silent: true });
+
+            assert.strictEqual(disabled.results.gitOutcome, 'preservedExternal');
+            assert.strictEqual(targets.git.values['http.proxy'], replacement);
+            assert.deepStrictEqual(targets.git.unsetCalls, []);
+            assert.strictEqual(targets.npm.values.proxy, null, 'unchanged values are still cleared');
+        });
     });
 
     suite('npm Off reads only the user layer (#108)', () => {
@@ -428,6 +444,49 @@ suite('Ownership-safe proxy disable integration', () => {
         assert.strictEqual(npm.get('https-proxy'), proxyUrl);
         assert.ok(!JSON.stringify(disabled).includes('s3cret'));
     });
+
+    for (const replaced of [false, true]) {
+        test(`Off ${replaced ? 'preserves a replacement for' : 'clears'} a split npm HTTPS residual (#193)`, async () => {
+            const httpUrl = 'http://one.example:8080';
+            const httpsUrl = 'http://alice:s3cret@two.example:8443';
+            const npm = createFakeNpmConfig();
+            const run = npm.runner;
+            let failVerification = true;
+            let failRollback = true;
+            npm.runner = async (command, args, options) => {
+                if (failVerification && args.includes('get') && args.includes('proxy')) {
+                    failVerification = false;
+                    throw new Error('npm config verification failed');
+                }
+                if (failRollback && args.includes('delete') && args.includes('https-proxy')) {
+                    failRollback = false;
+                    if (replaced) {
+                        // The HTTP value is someone else's write at the HTTPS key.
+                        npm.set('https-proxy', httpUrl);
+                    }
+                    throw new Error('npm config rollback failed');
+                }
+                return run(command, args, options);
+            };
+            const store = createOwnershipStore();
+            const applier = createApplier({ ...createTargets(), npm: createRealNpmTarget(npm) }, store);
+            const applied = await applier.applyProxyDetailed(httpUrl, true, {
+                silent: true, kind: 'perSchemeProxy', httpUrl, httpsUrl
+            });
+            assert.strictEqual(applied.results.npmOutcome, 'failed');
+            assert.strictEqual(failRollback, false);
+            assert.strictEqual(npm.get('proxy'), null);
+            assert.strictEqual(npm.get('https-proxy'), replaced ? httpUrl : httpsUrl);
+            assert.strictEqual(store.get('npm.user.https-proxy')?.owner, replaced ? undefined : 'otakProxy');
+            assert.ok(!JSON.stringify(applied).includes('s3cret'));
+
+            const disabled = await applier.disableProxyDetailed({ silent: true });
+            assert.ok(disabled.success);
+            assert.strictEqual(disabled.results.npmOutcome, replaced ? 'preservedExternal' : 'cleared');
+            assert.strictEqual(npm.get('https-proxy'), replaced ? httpUrl : null);
+            assert.strictEqual(store.get('npm.user.https-proxy'), undefined);
+        });
+    }
 
     test('Off removes an uncompensated first-key residual after a failed Git setProxy', async () => {
         const targets = createTargets();

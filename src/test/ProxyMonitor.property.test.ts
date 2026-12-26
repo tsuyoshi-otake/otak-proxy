@@ -47,11 +47,6 @@ class MockSystemProxyDetector {
     }
 }
 
-// Helper function to sleep
-function sleep(ms: number): Promise<void> {
-    return new Promise(resolve => setTimeout(resolve, ms));
-}
-
 suite('ProxyMonitor Property-Based Tests', () => {
     let mockDetector: MockSystemProxyDetector;
     let logger: ProxyChangeLogger;

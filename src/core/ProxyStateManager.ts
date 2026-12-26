@@ -38,6 +38,9 @@ type PublicUrlReader = (publicUrl: string) => Promise<string | undefined>;
  */
 const MAX_READ_ATTEMPTS = 5;
 
+const SYSTEM_URL_FIELDS = ['autoProxyUrl', 'autoHttpProxyUrl', 'autoHttpsProxyUrl'] as const;
+const DERIVED_URL_FIELDS = [...SYSTEM_URL_FIELDS, 'fallbackProxyUrl', 'lastSystemProxyUrl'] as const;
+
 /**
  * ProxyStateManager handles all proxy state operations
  *
@@ -184,8 +187,12 @@ export class ProxyStateManager implements IProxyStateManager {
     }
 
     private async writeState(state: ProxyState): Promise<void> {
+        // Complete a manual edit before retiring the old address. A failed
+        // rotation/removal must reach the command, outside the memento fallback.
+        await this.persistManualProxySecret(state.manualProxyUrl);
+        await this.reconcileManualCredentials(state);
         try {
-            await this.persistProxySecrets(state);
+            await this.persistDerivedProxySecrets(state);
             const persisted = this.sanitizeStateForPersistence(state);
             await this.context.globalState.update('proxyState', persisted);
             // Keep the full state only in memory for the current session. Persistent state is sanitized.
@@ -416,18 +423,69 @@ export class ProxyStateManager implements IProxyStateManager {
         return next;
     }
 
-    private async persistProxySecrets(state: ProxyState): Promise<void> {
-        await this.persistManualProxySecret(state.manualProxyUrl);
-        for (const url of [
-            state.autoProxyUrl,
-            state.autoHttpProxyUrl,
-            state.autoHttpsProxyUrl,
-            state.fallbackProxyUrl,
-            state.lastSystemProxyUrl
-        ]) {
+    /**
+     * The same manual login is copied into the live fallback and may also be
+     * present in historical fields. Reconcile the private write snapshot so a
+     * later bookkeeping save cannot bring a superseded login back (#193).
+     */
+    private async reconcileManualCredentials(state: ProxyState): Promise<void> {
+        const manual = state.manualProxyUrl;
+        if (manual === undefined) {
+            return;
+        }
+        const current = getProxyPublicUrl(manual);
+        if (manual && hasProxyCredentials(manual) && state.usingFallbackProxy) {
+            for (const field of DERIVED_URL_FIELDS) {
+                if (getProxyPublicUrl(state[field]) === current) {
+                    state[field] = manual;
+                }
+            }
+        }
+
+        // The first edit may precede the first state save. The command updates
+        // the credential-free setting only after its state commit succeeds.
+        const previous = getProxyPublicUrl(this.readStoredState()?.manualProxyUrl ??
+            vscode.workspace.getConfiguration('otakProxy').get<string>('proxyUrl', ''));
+        if (!previous || previous === current) {
+            return;
+        }
+        // An independently active system route still needs its address key.
+        if (state.mode === ProxyMode.Auto && !state.autoModeOff && !state.usingFallbackProxy &&
+            SYSTEM_URL_FIELDS.some(field => getProxyPublicUrl(state[field]) === previous)) {
+            return;
+        }
+        try {
+            await this.credentialStore.deleteCredentialsForPublicUrl(previous);
+        } catch {
+            throw new Error('Failed to forget the previous manual proxy credentials');
+        }
+        // Keep the address and its existing authentication requirement until
+        // detection chooses a route. Never silently apply it without a login.
+        for (const field of DERIVED_URL_FIELDS) {
+            const url = state[field];
+            if (url && hasProxyCredentials(url) && getProxyPublicUrl(url) === previous) {
+                state[field] = previous;
+            }
+        }
+    }
+
+    private async persistDerivedProxySecrets(state: ProxyState): Promise<void> {
+        // One SecretStorage key per address. Use the same priority as v3
+        // migration: explicit manual credentials, active routes, then history.
+        const seen = new Set<string>();
+        if (state.manualProxyUrl && hasProxyCredentials(state.manualProxyUrl)) {
+            seen.add(getProxyPublicUrl(state.manualProxyUrl)!);
+        }
+        for (const field of DERIVED_URL_FIELDS) {
+            const url = state[field];
             if (!url || !hasProxyCredentials(url)) {
                 continue;
             }
+            const address = getProxyPublicUrl(url);
+            if (!address || seen.has(address)) {
+                continue;
+            }
+            seen.add(address);
             try {
                 await this.credentialStore.storeFromProxyUrl(url);
             } catch (error) {
@@ -449,7 +507,8 @@ export class ProxyStateManager implements IProxyStateManager {
                 return;
             }
             try {
-                await this.persistProxySecrets(state);
+                await this.persistManualProxySecret(state.manualProxyUrl);
+                await this.persistDerivedProxySecrets(state);
                 await this.context.globalState.update('proxyState', sanitizedState);
             } catch (error) {
                 Logger.warn('Failed to scrub proxy credentials from persisted state:', error);
@@ -503,7 +562,10 @@ export class ProxyStateManager implements IProxyStateManager {
         }
 
         if (hasProxyCredentials(manualProxyUrl)) {
-            await this.storeManualProxySecret(manualProxyUrl);
+            const stored = await this.credentialStore.storeFromProxyUrl(manualProxyUrl);
+            if (!stored && this.readStoredState()?.manualProxyUrl !== manualProxyUrl) {
+                throw new Error('Failed to save the new manual proxy credentials');
+            }
             return;
         }
 

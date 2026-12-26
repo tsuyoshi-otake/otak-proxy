@@ -23,7 +23,9 @@ export function handleSyncConfigChange(
 }
 
 function handleSyncEnabledChange(value: unknown, actions: SyncConfigChangeActions): void {
-    if (value === false && actions.isStarted()) {
+    // A start awaiting registration or its first read must also be cancelled.
+    // stop() owns that decision and is idempotent when already stopped.
+    if (value === false) {
         Logger.log('Sync disabled via configuration, stopping...');
         actions.stop();
         return;

@@ -279,10 +279,17 @@ export class ProxySecretRedactor {
     }
 
     redactValue<T>(value: T, knownSecrets: readonly string[] = []): T {
-        return this.redactUnknown(value, knownSecrets, new WeakSet<object>()) as T;
+        return this.redactUnknown(value, knownSecrets, new WeakSet<object>(), true) as T;
     }
 
-    private redactUnknown(value: unknown, knownSecrets: readonly string[], seen: WeakSet<object>): unknown {
+    /** Only for diagnostic records with application-defined field names. */
+    redactFields<T>(value: T, knownSecrets: readonly string[]): T {
+        return this.redactUnknown(value, knownSecrets, new WeakSet<object>(), false) as T;
+    }
+
+    private redactUnknown(
+        value: unknown, knownSecrets: readonly string[], seen: WeakSet<object>, redactKeys: boolean
+    ): unknown {
         if (typeof value === 'string') {
             return this.redactString(value, knownSecrets);
         }
@@ -297,13 +304,13 @@ export class ProxySecretRedactor {
         seen.add(value);
 
         if (Array.isArray(value)) {
-            return value.map(item => this.redactUnknown(item, knownSecrets, seen));
+            return value.map(item => this.redactUnknown(item, knownSecrets, seen, redactKeys));
         }
 
         const output: Record<string, unknown> = {};
         for (const [key, child] of Object.entries(value)) {
-            const sanitizedKey = this.redactString(key, knownSecrets);
-            output[sanitizedKey] = this.redactUnknown(child, knownSecrets, seen);
+            const sanitizedKey = redactKeys ? this.redactString(key, knownSecrets) : key;
+            output[sanitizedKey] = this.redactUnknown(child, knownSecrets, seen, redactKeys);
         }
         return output;
     }

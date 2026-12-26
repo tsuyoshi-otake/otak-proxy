@@ -40,6 +40,16 @@ import { isPerSchemeProxy } from '../config/DetectedProxyValue';
 import { splitCapabilityIssues, vscodeRemoteNotWritableIssue } from './ProxyTargetCapability';
 import { ProxyIssue } from './v3Types';
 
+const NPM_TARGET_IDS: Record<NpmProxyKey, string> = {
+    proxy: 'npm.user.proxy',
+    'https-proxy': 'npm.user.https-proxy'
+};
+
+interface PlannedTarget extends ProxyConfigTarget {
+    /** Only targets that write different URLs per key override the primary URL. */
+    perKeyUrls?: ReadonlyMap<string, string>;
+}
+
 /**
  * Outcome of an Off that removed everything it could prove it owns. A value
  * whose ownership could not be verified outranks one known to be external:
@@ -414,16 +424,6 @@ export class ProxyApplier {
         };
     }
 
-    private emptyResults(): ProxyConfigResults {
-        return {
-            gitSuccess: false,
-            vscodeSuccess: false,
-            npmSuccess: false,
-            pipSuccess: this.pipManager ? false : undefined,
-            terminalEnvSuccess: false
-        };
-    }
-
     private buildDetailedResult(
         success: boolean,
         enabled: boolean,
@@ -570,33 +570,27 @@ export class ProxyApplier {
             errorAggregator,
             options
         );
-        if (enabled && ownership && target.ownership) {
-            if (result.outcome === 'configured') {
-                if (target.name === 'npm configuration' && this.isSplitApply(applyOptions)) {
-                    await this.markSplitNpmOwned(ownership, applyOptions!.httpUrl!, applyOptions!.httpsUrl!);
-                } else {
-                    await this.markTargetOwned(ownership, target, proxyUrl);
-                }
-            } else if (result.residualKeys && result.residualKeys.length > 0) {
-                await this.markResidualOwned(ownership, target, proxyUrl, result.residualKeys);
-            }
+        if (enabled && ownership && (result.outcome === 'configured' || result.residualKeys?.length)) {
+            await this.markTargetOwned(ownership, splitTarget, proxyUrl, result.residualKeys);
         }
         return result;
     }
 
-    private splitAwareTarget(target: ProxyConfigTarget, applyOptions?: ProxyApplyOptions): ProxyConfigTarget {
+    private splitAwareTarget(target: ProxyConfigTarget, applyOptions?: ProxyApplyOptions): PlannedTarget {
         if (!this.isSplitApply(applyOptions)) {
             return target;
         }
 
         if (target.name === 'npm configuration') {
+            const values = { proxy: applyOptions!.httpUrl!, 'https-proxy': applyOptions!.httpsUrl! };
             return {
                 ...target,
+                perKeyUrls: new Map([
+                    [NPM_TARGET_IDS.proxy, values.proxy],
+                    [NPM_TARGET_IDS['https-proxy'], values['https-proxy']]
+                ]),
                 manager: {
-                    setProxy: () => this.npmManager.setProxyKeys({
-                        proxy: applyOptions!.httpUrl!,
-                        'https-proxy': applyOptions!.httpsUrl!
-                    }),
+                    setProxy: () => this.npmManager.setProxyKeys(values),
                     unsetProxy: options => target.manager.unsetProxy(options)
                 }
             };
@@ -618,81 +612,49 @@ export class ProxyApplier {
         return target;
     }
 
-    private async markSplitNpmOwned(store: ApplyOwnership, httpUrl: string, httpsUrl: string): Promise<void> {
-        const httpPublic = removeProxyCredentials(httpUrl) || httpUrl;
-        const httpsPublic = removeProxyCredentials(httpsUrl) || httpsUrl;
-        await store.bootstrapFromSnapshot(httpPublic, [{
-            targetId: 'npm.user.proxy',
-            targetHost: 'workspaceHost',
-            value: httpPublic
-        }], httpUrl);
-        await store.bootstrapFromSnapshot(httpsPublic, [{
-            targetId: 'npm.user.https-proxy',
-            targetHost: 'workspaceHost',
-            value: httpsPublic
-        }], httpsUrl);
-    }
-
-    private async markTargetOwned(store: ApplyOwnership, target: ProxyConfigTarget, proxyUrl: string): Promise<void> {
-        const publicUrl = removeProxyCredentials(proxyUrl) || proxyUrl;
-        const applyIds = new Set(
-            target.ownership!.applyTargetIds ?? target.ownership!.targets.map(entry => entry.targetId)
-        );
-        await store.bootstrapFromSnapshot(
-            publicUrl,
-            target.ownership!.targets
-                .filter(entry => applyIds.has(entry.targetId))
-                .map(entry => ({
-                    targetId: entry.targetId,
-                    targetHost: entry.targetHost,
-                    value: publicUrl
-                })),
-            proxyUrl
-        );
-    }
-
-    private residualTargetMatches(targetId: string, residualKeys: readonly string[]): boolean {
-        return residualKeys.some(key => targetId.endsWith(`.${key}`));
-    }
-
-    private async markResidualOwned(
+    /** A failed rollback owns only a key that still holds the exact planned value (#193). */
+    private async markTargetOwned(
         store: ApplyOwnership,
-        target: ProxyConfigTarget,
+        target: PlannedTarget,
         proxyUrl: string,
-        residualKeys: readonly string[]
+        residualKeys?: readonly string[]
     ): Promise<void> {
-        const publicUrl = removeProxyCredentials(proxyUrl) || proxyUrl;
-        let inspection: ProxyOwnershipInspection;
-        try {
-            inspection = await target.ownership!.inspect();
-        } catch {
-            Logger.warn(`${target.name} residual ownership skipped: inspect failed after partial write`);
+        const adapter = target.ownership;
+        if (!adapter) {
             return;
         }
-        if (inspection.status !== 'available' || !inspection.observations) {
-            Logger.warn(`${target.name} residual ownership skipped: ${inspection.error || 'inspect unavailable'}`);
-            return;
+        let residuals: ProxyOwnershipObservation[] | undefined;
+        if (residualKeys) {
+            let inspection: ProxyOwnershipInspection;
+            try {
+                inspection = await adapter.inspect();
+            } catch {
+                Logger.warn(`${target.name} residual ownership skipped: inspect failed after partial write`);
+                return;
+            }
+            if (inspection.status !== 'available' || !inspection.observations) {
+                Logger.warn(`${target.name} residual ownership skipped: ${inspection.error || 'inspect unavailable'}`);
+                return;
+            }
+            residuals = inspection.observations.filter(observation =>
+                residualKeys.some(key => observation.targetId.endsWith(`.${key}`))
+            );
         }
 
-        const snapshots = inspection.observations
-            .filter(observation => this.residualTargetMatches(observation.targetId, residualKeys))
-            .filter(observation => observation.value === proxyUrl || observation.value === publicUrl)
-            .map(observation => {
-                const host = target.ownership!.targets.find(entry => entry.targetId === observation.targetId)?.targetHost
-                    ?? 'workspaceHost';
-                return {
-                    targetId: observation.targetId,
-                    targetHost: host,
-                    value: publicUrl
-                };
-            });
-
-        if (snapshots.length === 0) {
-            return;
+        for (const entry of adapter.targets) {
+            if (adapter.applyTargetIds && !adapter.applyTargetIds.includes(entry.targetId)) {
+                continue;
+            }
+            const intended = target.perKeyUrls?.get(entry.targetId) ?? proxyUrl;
+            if (residuals && !residuals.some(item => item.targetId === entry.targetId && item.value === intended)) {
+                continue;
+            }
+            const value = removeProxyCredentials(intended) || intended;
+            await store.bootstrapFromSnapshot(value, [{ ...entry, value }], intended);
+            if (residuals) {
+                Logger.warn(`${target.name} recorded ownership for residual key: ${entry.targetId}`);
+            }
         }
-
-        await store.bootstrapFromSnapshot(publicUrl, snapshots, proxyUrl);
-        Logger.warn(`${target.name} recorded ownership for residual keys: ${residualKeys.join(', ')}`);
     }
 
     private async disableOwnedTarget(
@@ -950,10 +912,7 @@ export class ProxyApplier {
     }
 
     private npmTarget(): ProxyConfigTarget {
-        const ids: Record<NpmProxyKey, string> = {
-            proxy: 'npm.user.proxy',
-            'https-proxy': 'npm.user.https-proxy'
-        };
+        const ids = NPM_TARGET_IDS;
         return {
             name: 'npm configuration',
             manager: this.npmManager,

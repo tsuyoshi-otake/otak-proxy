@@ -41,8 +41,11 @@ suite('Failed platform query is not "no proxy" (#108)', () => {
             assert.deepStrictEqual(result, { proxyUrl: null, source: null, kind: 'unknown' });
         });
 
-        test('a missing Internet Settings key is direct, not unknown', async () => {
-            const exec: CommandExecutor = async () => {
+        test('a missing Internet Settings key and direct WinHTTP are direct, not unknown', async () => {
+            const exec: CommandExecutor = async command => {
+                if (command === 'netsh') {
+                    return { stdout: 'Direct access (no proxy server).', stderr: '' };
+                }
                 throw commandError('Command failed: reg query', {
                     stderr: 'ERROR: The system was unable to find the specified registry key or value.\r\n'
                 });
@@ -62,9 +65,10 @@ suite('Failed platform query is not "no proxy" (#108)', () => {
             assert.strictEqual((await detectWindowsProxy(exec)).kind, 'unknown');
         });
 
-        test('a registry key with no proxy configured is still direct', async () => {
-            const exec: CommandExecutor = async () => ({
-                stdout: windowsInternetSettings({ ProxyEnable: 'REG_DWORD    0x0' }),
+        test('a registry key with no proxy configured and direct WinHTTP is still direct', async () => {
+            const exec: CommandExecutor = async command => ({
+                stdout: command === 'netsh' ? 'Direct access (no proxy server).'
+                    : windowsInternetSettings({ ProxyEnable: 'REG_DWORD    0x0' }),
                 stderr: ''
             });
 

@@ -159,7 +159,27 @@ suite('Release workflow policy', () => {
                 !/:\s*write\b/.test(text),
                 `${path.basename(file)} must not grant any write permission`
             );
+            for (const { name, body } of jobBlocks(text)) {
+                const overrides = body.split('\n').filter(line => /^    permissions:/.test(line));
+                if (file === publishWorkflow && name === 'build') {
+                    assert.deepStrictEqual(overrides, ['    permissions:']);
+                    assert.match(body, /^    permissions:\n      contents: read\n      actions: read\n(?!      \S)/m);
+                } else {
+                    assert.deepStrictEqual(overrides, [], `${name} must inherit contents: read only`);
+                }
+            }
         }
+    });
+
+    test('the publish build requires a successful main CI run before installing dependencies (#193)', () => {
+        const build = jobBlocks(read(publishWorkflow)).find(job => job.name === 'build')?.body;
+        assert.ok(build);
+        const ref = build.indexOf('run: node scripts/release/check-release-ref.mjs');
+        const ci = build.indexOf('run: node scripts/release/check-release-ci.mjs');
+        const install = build.indexOf('run: npm ci');
+        assert.ok(ref >= 0 && ref < ci && ci < install);
+        assert.match(build, /^      - name: .+\n        env:\n          GH_TOKEN: \$\{\{ github\.token \}\}\n        run: node scripts\/release\/check-release-ci\.mjs$/m);
+        assert.doesNotMatch(build, /continue-on-error|^        if:/m);
     });
 
     test('every actions/checkout step sets persist-credentials: false', () => {

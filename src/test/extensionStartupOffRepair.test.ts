@@ -9,6 +9,10 @@ import * as vscode from 'vscode';
 import { ProxyMode } from '../core/types';
 import { publicFingerprint } from '../core/TargetOwnershipStore';
 import { ProxyMonitor } from '../monitoring/ProxyMonitor';
+import { SystemProxyDetector } from '../config/SystemProxyDetector';
+import { NpmConfigManager } from '../config/NpmConfigManager';
+import { PipConfigManager } from '../config/PipConfigManager';
+import { ProxyRemediationService } from '../remediation/ProxyRemediationService';
 
 const execFileAsync = promisify(execFile);
 
@@ -91,7 +95,7 @@ function createStatusBarItem(): vscode.StatusBarItem {
     } as vscode.StatusBarItem;
 }
 
-function stubConfiguration(sandbox: sinon.SinonSandbox): void {
+function stubConfiguration(sandbox: sinon.SinonSandbox, diagnosticsEnabled: boolean): void {
     let httpProxy = 'http://stale.example.com:8080';
     sandbox.stub(vscode.workspace, 'getConfiguration').callsFake((section?: string) => {
         if (section === 'http') {
@@ -135,6 +139,9 @@ function stubConfiguration(sandbox: sinon.SinonSandbox): void {
                 if (key === 'notificationLevel') {
                     return 'off';
                 }
+                if (key === 'diagnosticsEnabled') {
+                    return diagnosticsEnabled;
+                }
                 if (key === 'remediationDelayedRetryMs') {
                     return 250;
                 }
@@ -151,11 +158,15 @@ async function readGitProxy(env: NodeJS.ProcessEnv): Promise<string | undefined>
     try {
         const { stdout } = await execFileAsync('git', ['config', '--global', '--get', 'http.proxy'], {
             env,
-            encoding: 'utf8'
+            encoding: 'utf8',
+            timeout: 10000
         });
         return stdout.trim() || undefined;
-    } catch {
-        return undefined;
+    } catch (error) {
+        if ((error as { code?: number }).code === 1) {
+            return undefined;
+        }
+        throw error;
     }
 }
 
@@ -222,7 +233,6 @@ suite('Extension startup OFF self-repair', () => {
         sandbox.stub(vscode.window, 'onDidChangeWindowState').returns({ dispose: () => {} });
         sandbox.stub(vscode.commands, 'registerCommand').returns({ dispose: () => {} });
         sandbox.stub(vscode.workspace, 'onDidChangeConfiguration').returns({ dispose: () => {} });
-        stubConfiguration(sandbox);
     });
 
     teardown(async () => {
@@ -258,6 +268,7 @@ suite('Extension startup OFF self-repair', () => {
     });
 
     test('OFF startup preserves stale-looking Git proxy without a matching ownership record', async () => {
+        stubConfiguration(sandbox, true);
         const env = { ...process.env };
         await execFileAsync('git', ['config', '--global', 'http.proxy', 'http://stale.example.com:8080'], { env });
         await execFileAsync('git', ['config', '--global', 'https.proxy', 'http://stale.example.com:8080'], { env });
@@ -288,6 +299,7 @@ suite('Extension startup OFF self-repair', () => {
     });
 
     test('OFF startup clears a fingerprint-matching owned Git proxy even when tracking flags are false', async () => {
+        stubConfiguration(sandbox, true);
         const env = { ...process.env };
         const proxyUrl = 'http://stale.example.com:8080';
         await execFileAsync('git', ['config', '--global', 'http.proxy', proxyUrl], { env });
@@ -314,6 +326,7 @@ suite('Extension startup OFF self-repair', () => {
     });
 
     test('activation does not block on the startup proxy application', async function () {
+        stubConfiguration(sandbox, true);
         this.timeout(10000);
         // Gate the startup apply so it cannot complete until we release it. If
         // activate() awaited the apply, this test would hang and time out; the
@@ -357,6 +370,12 @@ suite('Extension startup OFF self-repair', () => {
 
     test('startup still starts monitoring when the apply lock directory is unusable (#108)', async function () {
         this.timeout(15000);
+        // The lock failure must reach monitor startup independently of OS probes.
+        stubConfiguration(sandbox, false);
+        sandbox.stub(SystemProxyDetector.prototype, 'detectSystemProxyWithSource').resolves({
+            proxyUrl: null, source: null, kind: 'unknown'
+        });
+        const apply = sandbox.spy(ProxyRemediationService.prototype, 'applyWithSafety');
         // Point the lock override at a regular file: the lstat check rejects it
         // and the startup apply stops with a lock ioError instead of throwing.
         const notADir = path.join(baseDir, 'locks-file');
@@ -383,6 +402,8 @@ suite('Extension startup OFF self-repair', () => {
         await extension.whenStartupProxyApplied();
 
         const env = { ...process.env };
+        assert.ok(apply.called, 'startup must attempt an apply');
+        assert.strictEqual((await apply.firstCall.returnValue).lockIoError, true);
         assert.strictEqual(
             await readGitProxy(env), undefined,
             'a lock ioError writes nothing'
@@ -394,7 +415,16 @@ suite('Extension startup OFF self-repair', () => {
     });
 
     test('startup enforcement reconciles on the latest state, not the activation snapshot', async function () {
-        this.timeout(10000);
+        this.timeout(30000);
+        // Keep the real Git write/read boundary, isolate unrelated npm/pip
+        // processes and periodic diagnostics from the gated ordering check.
+        stubConfiguration(sandbox, false);
+        sandbox.stub(NpmConfigManager.prototype, 'inspectOwnedProxy').resolves({
+            status: 'available', values: { proxy: null, 'https-proxy': null }
+        });
+        sandbox.stub(PipConfigManager.prototype, 'inspectProxy').resolves({
+            status: 'available', values: { proxy: null }
+        });
         const env = { ...process.env };
         // Precondition: a stale git proxy present at activation time.
         await execFileAsync('git', ['config', '--global', 'http.proxy', 'http://stale.example.com:8080'], { env });

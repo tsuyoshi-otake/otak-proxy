@@ -140,7 +140,7 @@ suite('commitDecidedPatch folds a decided patch onto the latest state (#78)', ()
         });
         const writer = {
             getState: h.writer.getState,
-            commitState: async (expected: number, next: ProxyState): Promise<StateCommitResult> => {
+            commitState: async (): Promise<StateCommitResult> => {
                 // Revision-only loss; the returned `current` drops the
                 // credentials the stored/hydrated state carries.
                 h.write(current => ({ ...current, lastTestTimestamp: Date.now() }));

@@ -7,6 +7,7 @@ import {
     TargetOwnership
 } from './v3Types';
 import { ProxyCredentialStore } from '../security/ProxyCredentialStore';
+import { hasProxyCredentials } from '../utils/ProxyStateSanitizer';
 
 const OWNERSHIP_KEY = 'otakProxy.v3.localTargetOwnership';
 
@@ -163,7 +164,8 @@ export class TargetOwnershipStore {
     ): Promise<TargetOwnership[]> {
         const bootstrapped: TargetOwnership[] = [];
         const publicHash = publicFingerprint(intendedPublicValue);
-        const secretHash = intendedFullValue
+        const hadCredentials = Boolean(intendedFullValue && hasProxyCredentials(intendedFullValue));
+        const secretHash = hadCredentials && intendedFullValue
             ? await this.credentialStore.computeSecretAwareFingerprint(intendedFullValue)
             : undefined;
 
@@ -184,6 +186,7 @@ export class TargetOwnershipStore {
                 targetHost: snapshot.targetHost,
                 owner: 'otakProxy',
                 publicFingerprint: publicHash,
+                hadCredentials,
                 secretAwareFingerprint: secretHash,
                 fingerprintKeyRef: secretHash ? 'otakProxy.v3.hmacKey' : undefined,
                 lastSuccessfulApplyAt: Date.now(),
@@ -200,7 +203,7 @@ export class TargetOwnershipStore {
     /**
      * Whether an observed target value is one otak-proxy wrote. `unverifiable`
      * means a record naming otak-proxy exists but the secret-aware fingerprint
-     * or the HMAC key needed to compare a credential-bearing value is missing:
+     * or the HMAC key needed to compare a credential-bearing or legacy value is missing:
      * the value may well be ours, so a caller must keep it and say so rather
      * than treat it as someone else's.
      */
@@ -214,14 +217,26 @@ export class TargetOwnershipStore {
             return 'external';
         }
 
-        if (secretBearing) {
-            if (!ownership.secretAwareFingerprint || !(await this.credentialStore.hasHmacKey())) {
-                return 'unverifiable';
-            }
-            const observedSecretFingerprint = await this.credentialStore.computeSecretAwareFingerprint(observedValue);
-            return observedSecretFingerprint === ownership.secretAwareFingerprint ? 'owned' : 'external';
+        if (ownership.hadCredentials !== undefined && ownership.hadCredentials !== secretBearing) {
+            return 'external';
         }
-
-        return ownership.publicFingerprint === publicFingerprint(observedValue) ? 'owned' : 'external';
+        if (!secretBearing) {
+            if (ownership.publicFingerprint !== publicFingerprint(observedValue)) {
+                return 'external';
+            }
+            // Before #193 even a plain write could have a full-value HMAC.
+            // Check it to distinguish the original from a URL stripped by the user.
+            if (ownership.hadCredentials === false || !ownership.secretAwareFingerprint) {
+                return 'owned';
+            }
+        }
+        if (!ownership.secretAwareFingerprint || !(await this.credentialStore.hasHmacKey())) {
+            return 'unverifiable';
+        }
+        const observedSecretFingerprint = await this.credentialStore.computeSecretAwareFingerprint(observedValue);
+        if (!observedSecretFingerprint) {
+            return 'unverifiable';
+        }
+        return observedSecretFingerprint === ownership.secretAwareFingerprint ? 'owned' : 'external';
     }
 }

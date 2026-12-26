@@ -225,8 +225,9 @@ suite('SyncManager Unit Tests', () => {
         test('should return error when not started', async () => {
             const result = await syncManager.triggerSync();
 
-            // May succeed or fail depending on implementation
-            assert.ok(result !== undefined);
+            assert.strictEqual(result.success, false);
+            assert.strictEqual(result.instancesNotified, 0);
+            assert.ok(result.error);
         });
     });
 
@@ -384,11 +385,10 @@ suite('SyncManager Unit Tests', () => {
             operations.push(syncManager.stop());
             operations.push(syncManager.start());
 
-            await Promise.all(operations);
-
-            // Final state should be consistent
+            assert.deepStrictEqual(await Promise.all(operations), [false, undefined, true]);
             const status = syncManager.getSyncStatus();
-            assert.ok(typeof status.enabled === 'boolean');
+            assert.strictEqual(status.enabled, true);
+            assert.strictEqual(status.activeInstances, 1);
         });
     });
 });

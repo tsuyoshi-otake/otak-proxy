@@ -2,6 +2,7 @@ import * as assert from 'assert';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 import { SystemProxyUpdateService } from '../../core/SystemProxyUpdateService';
+import { detectWindowsProxy } from '../../config/PlatformProxyDetection';
 import { handleProxyChanged } from '../../core/ExtensionProxyEventHandlers';
 import { ProxyDetectionResult } from '../../monitoring/ProxyMonitor';
 import { InitializerContext } from '../../core/ExtensionInitializerTypes';
@@ -1182,6 +1183,31 @@ suite('SystemProxyUpdateService Tests', () => {
 
     suite('failed detection (#108)', () => {
         const unknownDetection = { proxyUrl: null, source: null, kind: 'unknown' as const };
+
+        test('a Windows HTTPS-only setting preserves both applied routes and does not select the fallback (#193)', async () => {
+            const previous: ProxyState = {
+                mode: ProxyMode.Auto,
+                autoProxyUrl: 'http://stored.example:8080',
+                autoHttpProxyUrl: 'http://stored.example:8080',
+                autoHttpsProxyUrl: 'http://stored-tls.example:8443',
+                autoProxyKind: 'perSchemeProxy',
+                manualProxyUrl: 'http://manual.example:3128',
+                lastDetectionSource: 'windows',
+                systemProxyDetected: true,
+                autoModeOff: false,
+                usingFallbackProxy: false
+            };
+            state = { ...previous };
+            detectStub.callsFake(() => detectWindowsProxy(async () => ({
+                stdout: 'ProxyEnable REG_DWORD 0x1\nProxyServer REG_SZ https=only.example:8080',
+                stderr: ''
+            })));
+            assert.strictEqual(await service.checkAndUpdateSystemProxy(), 'detectionFailed');
+            assert.deepStrictEqual(state, previous);
+            sinon.assert.notCalled(saveStateStub);
+            sinon.assert.notCalled(applyProxyStub);
+            sinon.assert.notCalled(publishStateStub);
+        });
 
         test('Auto + unknown detection keeps the stored proxy, the fallback flags and the targets', async () => {
             const seed: ProxyState = {
