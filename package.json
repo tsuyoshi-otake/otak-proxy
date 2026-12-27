@@ -334,7 +334,7 @@
     "deploy:ovsx": "ovsx publish"
   },
   "devDependencies": {
-    "@dotenvx/dotenvx": "^1.51.1",
+    "@dotenvx/dotenvx": "^2.38.2",
     "@types/mocha": "^10.0.10",
     "@types/node": "20.x",
     "@types/sinon": "^21.0.1",
